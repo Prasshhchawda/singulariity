@@ -137,18 +137,28 @@ function ClothingBrandPage() {
         <p className="about-eyebrow">7 AI agents (compatible with all niches)</p>
         <h1 id="clothing-title">Meet your AI team</h1>
         <p>
-          Get started with the Singularity Windows installer (.exe) and bring
-          your personal AI agents to your computer.
+          Choose your platform to get started with your personal AI agents.
         </p>
         <div id="download" className="download">
-          <a
-            href="https://github.com/Prasshhchawda/singularityweb/releases/download/v1.0.0/Singularity.Setup.exe"
-            aria-label="Download Singularity Setup for Windows"
-            title="Download Singularity Setup.exe"
-          >
-            ↓
-          </a>
-          <span>Download Singularity Setup.exe for Windows</span>
+          <div className="download-option">
+            <a
+              href="https://github.com/Prasshhchawda/singularityweb/releases/download/v1.0.0/Singularity.Setup.exe"
+              aria-label="Download Singularity Setup for Windows"
+              title="Download Singularity Setup.exe"
+            >
+              ↓
+            </a>
+            <span>Download Singularity Setup.exe for Windows</span>
+          </div>
+          <div className="download-option">
+            <a
+              href="https://github.com/Prasshhchawda/singularity/releases/download/v1.0.0/Singularity-1.0.0-arm64.dmg"
+              aria-label="Download the Singularity Mac installer"
+            >
+              ↓
+            </a>
+            <span>Download for Mac (.dmg)</span>
+          </div>
         </div>
       </section>
     </main>
