@@ -182,6 +182,14 @@ function TeamChatPage({
             throw new Error("The AI service returned an invalid stream.");
           }
 
+          if (chunk?.error) {
+            throw new Error(
+              typeof chunk.error === "string"
+                ? chunk.error
+                : chunk.error.message || "The AI stream failed. Please retry.",
+            );
+          }
+
           const text = chunk?.candidates?.[0]?.content?.parts
             ?.map((part) => part.text)
             .filter(Boolean)
