@@ -12,13 +12,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
-<<<<<<< HEAD
-    "@google/genai": "^1.0.0",
-    "dotenv": "^16.4.7",
-    "express": "^5.1.0",
-=======
     "@supabase/supabase-js": "^2.120.0",
->>>>>>> 280bba8 (website update)
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
     "react-markdown": "^10.1.0",
