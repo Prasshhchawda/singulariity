@@ -1,14 +1,13 @@
 import { useEffect, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkBreaks from "remark-breaks";
 import "./App.css";
 import MoonLaptop from "./MoonLaptop";
 import PartnerPage from "./PartnerPage";
-
-const downloads = {
-  windows:
-    "https://github.com/Prasshhchawda/singularityweb/releases/download/v1.0.0/Singularity.Setup.exe",
-  mac:
-    "https://github.com/Prasshhchawda/singularity/releases/download/v1.0.0/Singularity-1.0.0-arm64.dmg",
-};
+import LoginPage from "./pages/Login";
+import SignupPage from "./pages/Signup";
+import { supabase } from "./lib/supabase";
+import { saveUserProfile } from "./services/profileService";
 
 const agents = [
   {
@@ -46,7 +45,14 @@ const agents = [
     name: "Business insights",
     detail: "Turn operational activity into clearer next steps.",
   },
+  {
+    number: "08",
+    name: "Category manager",
+    detail: "Manage categories, assortment, and product positioning.",
+  },
 ];
+
+const ACTIVE_AGENT = "Project operations";
 
 function ArrowIcon() {
   return (
@@ -56,66 +62,423 @@ function ArrowIcon() {
   );
 }
 
-function DownloadPage({ onHome }) {
+function TeamChatPage({
+  onHome,
+  onSignUp,
+  onLogin,
+  onNewChat,
+  selectedAgent,
+}) {
+  const [step, setStep] = useState("name");
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [message, setMessage] = useState("");
+  const [detailsReady, setDetailsReady] = useState(false);
+  const [connected, setConnected] = useState(false);
+  const [authReady, setAuthReady] = useState(!supabase);
+  const [isAuthenticating, setIsAuthenticating] = useState(false);
+  const [isSending, setIsSending] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [messages, setMessages] = useState([]);
+  const docked = detailsReady || messages.length > 0 || connected;
+
+  useEffect(() => {
+    if (!supabase) return undefined;
+
+    let active = true;
+    const { data: authListener } = supabase.auth.onAuthStateChange(
+      (_event, session) => {
+        if (active) {
+          setConnected(Boolean(session));
+          setAuthReady(true);
+        }
+      },
+    );
+
+    supabase.auth.getSession().then(({ data, error: sessionError }) => {
+      if (!active) return;
+      if (sessionError) setError(sessionError.message);
+      setConnected(Boolean(data.session));
+      setAuthReady(true);
+    });
+
+    return () => {
+      active = false;
+      authListener.subscription.unsubscribe();
+    };
+  }, []);
+
+  function sendMessage(event) {
+    event.preventDefault();
+    const prompt = message.trim();
+    if (!prompt || isSending) return;
+
+    const history = [...messages, { role: "user", text: prompt }].map(
+      ({ role, text }) => ({ role, text }),
+    );
+    setMessages((current) => [
+      ...current,
+      { role: "user", text: prompt },
+      { role: "assistant", text: "" },
+    ]);
+    setMessage("");
+    setIsSending(true);
+    setError("");
+
+    (async () => {
+      try {
+        const { data, error: sessionError } = await supabase.auth.getSession();
+        if (sessionError) throw sessionError;
+        if (!data.session) throw new Error("Please log in to continue.");
+
+        const response = await fetch("/api/agent", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${data.session.access_token}`,
+          },
+          body: JSON.stringify({
+            history,
+          }),
+        });
+
+        if (!response.ok) {
+          const responseText = await response.text();
+          let result;
+          try {
+            result = responseText ? JSON.parse(responseText) : {};
+          } catch {
+            throw new Error("The AI service returned an invalid response.");
+          }
+          const errorMessage = [result.error, result.details]
+            .filter(Boolean)
+            .join(": ");
+          throw new Error(errorMessage || "The AI could not answer right now.");
+        }
+
+        if (!response.body) {
+          throw new Error("The AI service did not return a readable stream.");
+        }
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let pending = "";
+        let reply = "";
+
+        function appendEvent(event) {
+          const data = event
+            .split(/\r?\n/)
+            .filter((line) => line.startsWith("data:"))
+            .map((line) => line.slice(5).trimStart())
+            .join("\n");
+          if (!data || data === "[DONE]") return;
+
+          let chunk;
+          try {
+            chunk = JSON.parse(data);
+          } catch {
+            throw new Error("The AI service returned an invalid stream.");
+          }
+
+          const text = chunk?.candidates?.[0]?.content?.parts
+            ?.map((part) => part.text)
+            .filter(Boolean)
+            .join("");
+          if (text) {
+            reply += text;
+            setMessages((current) =>
+              current.map((entry, index) =>
+                index === current.length - 1
+                  ? { ...entry, text: entry.text + text }
+                  : entry,
+              ),
+            );
+          }
+        }
+
+        while (true) {
+          const { value, done } = await reader.read();
+          pending += decoder.decode(value, { stream: !done });
+          const events = pending.split(/\r?\n\r?\n/);
+          pending = events.pop() || "";
+          events.forEach(appendEvent);
+          if (done) {
+            if (pending.trim()) appendEvent(pending);
+            break;
+          }
+        }
+
+        if (!reply) {
+          throw new Error("The AI returned an empty reply.");
+        }
+      } catch (requestError) {
+        setMessages((current) =>
+          current.filter(
+            (entry, index) =>
+              !(index === current.length - 1 && entry.role === "assistant" && !entry.text),
+          ),
+        );
+        setError(requestError.message);
+      } finally {
+        setIsSending(false);
+      }
+    })();
+  }
+
+  function startNewChat() {
+    if (isSending) return;
+    setMessages([]);
+    setMessage("");
+    setError("");
+    setNotice("");
+    onNewChat();
+  }
+
+  function submitDetails(event) {
+    event.preventDefault();
+    setError("");
+
+    if (step === "name") {
+      const cleanName = name.trim();
+      if (!cleanName) {
+        setError("Enter your name to continue.");
+        return;
+      }
+      setName(cleanName);
+      setStep("email");
+      return;
+    }
+
+    if (!email.trim()) {
+      setError("Enter your email address to continue.");
+      return;
+    }
+
+    setDetailsReady(true);
+  }
+
+  async function authenticateWithEmail(mode) {
+    if (!supabase) {
+      setError("Supabase is not configured. Check your .env.local settings.");
+      return;
+    }
+    if (!password) {
+      setError("Enter your password to continue.");
+      return;
+    }
+    if (mode === "signup" && password.length < 8) {
+      setError("Use a password with at least 8 characters.");
+      return;
+    }
+
+    setError("");
+    setNotice("");
+    setIsAuthenticating(true);
+    try {
+      if (mode === "signup") {
+        const { data, error: signupError } = await supabase.auth.signUp({
+          email: email.trim().toLowerCase(),
+          password,
+          options: {
+            data: { name: name.trim() },
+            emailRedirectTo: `${window.location.origin}${window.location.pathname}#team`,
+          },
+        });
+        if (signupError) throw signupError;
+        if (data.session) {
+          await saveUserProfile(data.user, name.trim());
+          setConnected(true);
+        } else {
+          setNotice("Check your email to confirm your account. The database trigger creates your profile securely.");
+        }
+      } else {
+        const { data, error: loginError } = await supabase.auth.signInWithPassword({
+          email: email.trim().toLowerCase(),
+          password,
+        });
+        if (loginError) throw loginError;
+        const profileName =
+          data.user.user_metadata?.name ||
+          data.user.user_metadata?.full_name ||
+          name.trim();
+        await saveUserProfile(data.user, profileName);
+        setConnected(true);
+      }
+    } catch (authError) {
+      setError(authError.message);
+    } finally {
+      setIsAuthenticating(false);
+    }
+  }
+
   return (
-    <main className="download-page">
-      <header className="download-header shell">
-        <button className="back-link" onClick={onHome}>
-          <span>←</span> Back to home
+    <main className={`team-chat-page ${docked ? "docked" : ""}`}>
+      <header className="team-chat-header">
+        <button className="back-link" type="button" onClick={onHome}>
+          <span aria-hidden="true">←</span> Back to home
         </button>
-        <a className="brand-mark" href="#top" aria-label="Singularity home">
-          S
-        </a>
+        <div className="team-chat-header-actions">
+          {connected && (
+            <button
+              className="new-chat-button"
+              type="button"
+              onClick={startNewChat}
+              disabled={isSending}
+            >
+              New chat
+            </button>
+          )}
+          <a className="brand-mark" href="#top" aria-label="Singularity home">S</a>
+        </div>
       </header>
 
-      <section className="download-panel">
-        <p className="eyebrow">7 AI agents · compatible with all niches</p>
-        <h1>
-          Meet your
-          <br />
-          <em>AI team.</em>
-        </h1>
-        <p className="download-lede">
-          Choose your platform to get started with your personal AI agents.
-        </p>
+      {!authReady ? (
+        <div className="team-onboarding" role="status">Connecting...</div>
+      ) : connected ? (
+        <section className="team-chat-workspace">
+          {selectedAgent && (
+            <p className="team-chat-context">You selected {selectedAgent.name}.</p>
+          )}
+          <div className="team-chat-messages" aria-live="polite">
+            {messages.map((chatMessage, index) => (
+              <div
+                className={`chat-message ${chatMessage.role}`}
+                key={`${chatMessage.role}-${index}`}
+              >
+                <ReactMarkdown remarkPlugins={[remarkBreaks]}>
+                  {chatMessage.text ||
+                    (chatMessage.role === "assistant" && isSending ? "Thinking..." : "")}
+                </ReactMarkdown>
+              </div>
+            ))}
+            {error && <p className="team-chat-error">{error}</p>}
+          </div>
+          <form className="team-chat-compose expanded" onSubmit={sendMessage}>
+            <textarea
+              value={message}
+              onChange={(event) => setMessage(event.target.value)}
+              placeholder="Message your AI team..."
+              aria-label="Message your AI team"
+              rows="1"
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.shiftKey) {
+                  event.preventDefault();
+                  event.currentTarget.form.requestSubmit();
+                }
+              }}
+            />
+            <button
+              type="submit"
+              className="chat-send"
+              aria-label="Send message"
+              disabled={isSending || !message.trim()}
+            >
+              ↑
+            </button>
+          </form>
+        </section>
+      ) : (
+        <section className={`team-onboarding ${detailsReady ? "docked" : ""}`}>
+          {selectedAgent && (
+            <p className="team-chat-context">You selected {selectedAgent.name}.</p>
+          )}
+          <form className="team-chat-compose compact" onSubmit={submitDetails}>
+            <input
+              autoFocus
+              required
+              type={step === "email" ? "email" : "text"}
+              value={step === "email" ? email : name}
+              onChange={(event) =>
+                step === "email"
+                  ? setEmail(event.target.value)
+                  : setName(event.target.value)
+              }
+              placeholder={step === "email" ? "Where do I mail you?" : "What do I call you?"}
+              aria-label={step === "email" ? "Your email address" : "Your name"}
+              disabled={detailsReady}
+            />
+            {!detailsReady && (
+              <button
+                type="submit"
+                className="chat-send"
+                aria-label="Continue"
+              >
+                ↑
+              </button>
+            )}
+          </form>
 
-        <div className="download-options">
-          <a className="download-card" href={downloads.windows}>
-            <span className="download-icon">↓</span>
-            <span>
-              <strong>Windows</strong>
-              <small>Download Singularity Setup.exe</small>
-            </span>
-            <ArrowIcon />
-          </a>
-
-          <a className="download-card" href={downloads.mac}>
-            <span className="download-icon">↓</span>
-            <span>
-              <strong>macOS</strong>
-              <small>Download for Mac (.dmg)</small>
-            </span>
-            <ArrowIcon />
-          </a>
-        </div>
-      </section>
+          {detailsReady && (
+            <section className="team-password-gate">
+              <input
+                className="auth-input"
+                autoComplete="current-password"
+                type="password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                placeholder="Password"
+                aria-label="Password"
+              />
+              <div className="team-password-actions">
+                <button
+                  className="auth-submit"
+                  type="button"
+                  disabled={isAuthenticating}
+                  onClick={() => authenticateWithEmail("signup")}
+                >
+                  {isAuthenticating ? "Please wait..." : "Create account"}
+                </button>
+                <button
+                  className="auth-submit"
+                  type="button"
+                  disabled={isAuthenticating}
+                  onClick={() => authenticateWithEmail("login")}
+                >
+                  Log in
+                </button>
+              </div>
+            </section>
+          )}
+          {!detailsReady && (
+            <div className="auth-links">
+              <button type="button" onClick={onSignUp}>Sign up with password</button>
+              <button type="button" onClick={onLogin}>Log in</button>
+            </div>
+          )}
+          {error && <p className="team-chat-error">{error}</p>}
+          {notice && <p className="auth-notice" role="status">{notice}</p>}
+        </section>
+      )}
     </main>
   );
 }
 
 export default function App() {
+  const [cartItems, setCartItems] = useState([]);
+  const [cartOpen, setCartOpen] = useState(false);
+  const [selectedAgent, setSelectedAgent] = useState(null);
   const [page, setPage] = useState(
-    window.location.hash === "#download"
-      ? "download"
-      : window.location.hash === "#equity"
-        ? "equity"
-        : "home",
+    window.location.hash === "#team" || window.location.hash === "#download"
+      ? "team"
+      : window.location.hash === "#signup"
+        ? "signup"
+        : window.location.hash === "#login"
+          ? "login"
+          : window.location.hash === "#equity"
+            ? "equity"
+            : "home",
   );
 
   useEffect(() => {
     const syncHash = () => {
-      if (window.location.hash === "#download") {
-        setPage("download");
+      if (window.location.hash === "#team" || window.location.hash === "#download") {
+        setPage("team");
+      } else if (window.location.hash === "#signup") {
+        setPage("signup");
+      } else if (window.location.hash === "#login") {
+        setPage("login");
       } else if (window.location.hash === "#equity") {
         setPage("equity");
       } else {
@@ -127,10 +490,14 @@ export default function App() {
     return () => window.removeEventListener("hashchange", syncHash);
   }, []);
 
-  function openDownloads(event) {
+  function scrollToAgents(event) {
     event?.preventDefault();
-    window.location.hash = "download";
-    setPage("download");
+    window.history.pushState(
+      null,
+      "",
+      `${window.location.pathname}${window.location.search}#agents`,
+    );
+    document.getElementById("agents")?.scrollIntoView({ behavior: "smooth" });
   }
 
   function openEquity(event) {
@@ -139,14 +506,81 @@ export default function App() {
     setPage("equity");
   }
 
+  function openTeam() {
+    window.history.pushState(
+      null,
+      "",
+      `${window.location.pathname}${window.location.search}#team`,
+    );
+    setPage("team");
+  }
+
+  function openAgent(agent) {
+    setSelectedAgent(agent);
+    setCartOpen(false);
+    openTeam();
+  }
+
+  function startNewChat() {
+    setSelectedAgent(null);
+  }
+
+  function addToCart(agent) {
+    if (agent.name !== ACTIVE_AGENT) return;
+    setCartItems((current) =>
+      current.some((item) => item.number === agent.number)
+        ? current
+        : [...current, agent],
+    );
+  }
+
+  function removeFromCart(agentNumber) {
+    setCartItems((current) =>
+      current.filter((item) => item.number !== agentNumber),
+    );
+  }
+
+  function checkoutCart() {
+    if (!cartItems.length) return;
+    setSelectedAgent(null);
+    setCartOpen(false);
+    openTeam();
+  }
+
+  function openSignUp() {
+    window.location.hash = "signup";
+    setPage("signup");
+  }
+
+  function openLogin() {
+    window.location.hash = "login";
+    setPage("login");
+  }
+
   function goHome() {
     history.pushState(null, "", window.location.pathname + window.location.search);
     setPage("home");
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
-  if (page === "download") {
-    return <DownloadPage onHome={goHome} />;
+  if (page === "team") {
+    return (
+      <TeamChatPage
+        onHome={goHome}
+        onSignUp={openSignUp}
+        onLogin={openLogin}
+        onNewChat={startNewChat}
+        selectedAgent={selectedAgent}
+      />
+    );
+  }
+
+  if (page === "signup") {
+    return <SignupPage onBack={openTeam} onAuthenticated={openTeam} />;
+  }
+
+  if (page === "login") {
+    return <LoginPage onBack={openTeam} onAuthenticated={openTeam} />;
   }
 
   if (page === "equity") {
@@ -185,10 +619,10 @@ export default function App() {
 
           <a
             className="nav-cta"
-            href="#download"
-            onClick={openDownloads}
+            href="#agents"
+            onClick={scrollToAgents}
           >
-            Get started <ArrowIcon />
+            Get your team <ArrowIcon />
           </a>
         </header>
 
@@ -206,15 +640,15 @@ export default function App() {
             </h1>
 
             <p className="hero-description">
-              Meet Singularity — seven AI agents working together to simplify
+              Meet Singularity — eight AI agents working together to simplify
               product management, projects, operations, logistics, and inventory.
             </p>
 
             <div className="hero-actions">
               <a
                 className="button button-light"
-                href="#download"
-                onClick={openDownloads}
+                href="#agents"
+                onClick={scrollToAgents}
               >
                 Meet your AI team <ArrowIcon />
               </a>
@@ -232,7 +666,7 @@ export default function App() {
                 <span>02</span> / YOUR AI TEAM
               </div>
               <h2>
-                Seven agents.
+                Eight agents.
                 <br />
                 <em>One smoother business.</em>
               </h2>
@@ -243,21 +677,65 @@ export default function App() {
           </div>
 
           <div className="agent-grid">
-            {agents.map((agent) => (
-              <article className="agent-card" key={agent.number}>
-                <div className="agent-card-top">
-                  <span>{agent.number}</span>
-                  <span className="agent-symbol">↗</span>
-                </div>
-                <div className="agent-graphic">
-                  <span className="graphic-ring ring-a" />
-                  <span className="graphic-ring ring-b" />
-                  <span className="graphic-core">S</span>
-                </div>
-                <h3>{agent.name}</h3>
-                <p>{agent.detail}</p>
-              </article>
-            ))}
+            {agents.map((agent) => {
+              const available = agent.name === ACTIVE_AGENT;
+              const added = cartItems.some(
+                (item) => item.number === agent.number,
+              );
+              const cardContent = (
+                <>
+                  <div className="agent-card-top">
+                    <span>{agent.number}</span>
+                    <span className="agent-symbol">↗</span>
+                  </div>
+                  <div className="agent-graphic">
+                    <span className="graphic-ring ring-a" />
+                    <span className="graphic-ring ring-b" />
+                    <span className="graphic-core">S</span>
+                  </div>
+                  <h3>{agent.name}</h3>
+                  <p>{agent.detail}</p>
+                </>
+              );
+              return (
+                <article
+                  className={`agent-card ${available ? "" : "maintenance"}`}
+                  key={agent.number}
+                >
+                  {!available && (
+                    <span className="agent-maintenance">On maintenance</span>
+                  )}
+                  {available ? (
+                    <a
+                      className="agent-card-select"
+                      href="#team"
+                      onClick={(event) => {
+                        event.preventDefault();
+                        openAgent(agent);
+                      }}
+                    >
+                      {cardContent}
+                    </a>
+                  ) : (
+                    <div className="agent-card-select" aria-disabled="true">
+                      {cardContent}
+                    </div>
+                  )}
+                  <div className="agent-price">
+                    <span>Free trial</span>
+                    <button
+                      type="button"
+                      className={`agent-hire-button ${added ? "added" : ""} ${available ? "" : "unavailable"}`}
+                      aria-pressed={available ? added : undefined}
+                      disabled={!available}
+                      onClick={() => addToCart(agent)}
+                    >
+                      {!available ? "Unavailable" : added ? "Added to cart" : "Hire"}
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
           </div>
         </div>
       </section>
@@ -279,10 +757,10 @@ export default function App() {
           </p>
           <a
             className="button button-dark"
-            href="#download"
-            onClick={openDownloads}
+            href="#agents"
+            onClick={scrollToAgents}
           >
-            Get started <ArrowIcon />
+            Get your team <ArrowIcon />
           </a>
         </div>
 
@@ -308,7 +786,7 @@ export default function App() {
           <div className="dashboard-stats">
             <div>
               <small>AI AGENTS</small>
-              <strong>07</strong>
+              <strong>08</strong>
               <span>Ready to assist</span>
             </div>
             <div>
@@ -361,10 +839,10 @@ export default function App() {
           <p>Your AI team is ready when you are.</p>
           <a
             className="button button-light"
-            href="#download"
-            onClick={openDownloads}
+            href="#agents"
+            onClick={scrollToAgents}
           >
-            Download Singularity <ArrowIcon />
+            Get your team <ArrowIcon />
           </a>
         </div>
       </section>
@@ -386,8 +864,8 @@ export default function App() {
           <div className="footer-column">
             <small>EXPLORE</small>
             <a href="#agents">AI team</a>
-            <a href="#download" onClick={openDownloads}>
-              Downloads
+            <a href="#agents" onClick={scrollToAgents}>
+              Choose your team
             </a>
           </div>
 
@@ -423,6 +901,78 @@ export default function App() {
           <span>Built for a smarter way to work.</span>
         </div>
       </footer>
+      <div className="site-cart">
+        {cartOpen && (
+          <section className="cart-panel" aria-label="Shopping cart">
+            <div className="cart-panel-heading">
+              <h2>Your cart</h2>
+              <button
+                type="button"
+                className="cart-close"
+                aria-label="Close cart"
+                onClick={() => setCartOpen(false)}
+              >
+                ×
+              </button>
+            </div>
+            {cartItems.length ? (
+              <>
+                <ul className="cart-items">
+                  {cartItems.map((item) => (
+                    <li key={item.number}>
+                      <span>{item.name}</span>
+                      <span>Free trial</span>
+                      <button
+                        type="button"
+                        aria-label={`Remove ${item.name} from cart`}
+                        onClick={() => removeFromCart(item.number)}
+                      >
+                        Remove
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+                <div className="cart-total">
+                  <span>Total</span>
+                  <strong>Free trial</strong>
+                </div>
+              </>
+            ) : (
+              <p className="cart-empty">Your cart is empty.</p>
+            )}
+            <button
+              type="button"
+              className="cart-checkout"
+              disabled={!cartItems.length}
+              onClick={checkoutCart}
+            >
+              Checkout
+            </button>
+          </section>
+        )}
+        <button
+          type="button"
+          className="cart-toggle"
+          aria-expanded={cartOpen}
+          aria-label={`Open cart, ${cartItems.length} items`}
+          onClick={() => setCartOpen((open) => !open)}
+        >
+          <svg
+            className="cart-toggle-icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            aria-hidden="true"
+          >
+            <path d="M3 4h2l2.2 11.5h11.3L21 8H6" />
+            <circle cx="9" cy="19" r="1.2" />
+            <circle cx="17" cy="19" r="1.2" />
+          </svg>
+          Cart
+          <span className="cart-count">{cartItems.length}</span>
+        </button>
+      </div>
     </main>
   );
 }
