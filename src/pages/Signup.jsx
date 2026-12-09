@@ -21,7 +21,9 @@ export default function Signup({ onBack, onAuthenticated }) {
     }
 
     if (!supabase) {
-      setError("Supabase is not configured. Check your .env.local settings.");
+      setError(
+        "Supabase is not configured. Verify VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in .env.local, then restart the Vite dev server.",
+      );
       return;
     }
 

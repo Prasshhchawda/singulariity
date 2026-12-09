@@ -1,0 +1,4 @@
+Product: GlowWatch fitness smartwatch.
+Customer ratings: 4, 3, 4, 4, 4.
+Average rating: 3.8 out of 5.
+It tracks daily activity, sleep, and heart rate.

@@ -2,7 +2,9 @@ import { supabase } from "../lib/supabase";
 
 export async function saveUserProfile(user, name) {
   if (!supabase) {
-    throw new Error("Supabase is not configured. Check your .env.local settings.");
+    throw new Error(
+      "Supabase is not configured. Verify VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in .env.local, then restart the Vite dev server.",
+    );
   }
   if (!user?.id || !user.email) {
     throw new Error("A signed-in user with an email is required to save a profile.");

@@ -17,8 +17,8 @@ const agents = [
   },
   {
     number: "02",
-    name: "Project operations",
-    detail: "Coordinate projects, tasks, and everyday execution.",
+    name: "Project manager",
+    detail: "Plan project milestones, coordinate teams, and keep delivery on track.",
   },
   {
     number: "03",
@@ -52,7 +52,7 @@ const agents = [
   },
 ];
 
-const ACTIVE_AGENT = "Project operations";
+const ACTIVE_AGENT = "Project manager";
 
 function ArrowIcon() {
   return (
@@ -133,16 +133,19 @@ function TeamChatPage({
         if (sessionError) throw sessionError;
         if (!data.session) throw new Error("Please log in to continue.");
 
-        const response = await fetch("/api/agent", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${data.session.access_token}`,
+        const response = await fetch(
+          `${import.meta.env.VITE_API_URL}/api/agent`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${data.session.access_token}`,
+            },
+            body: JSON.stringify({
+              history,
+            }),
           },
-          body: JSON.stringify({
-            history,
-          }),
-        });
+        );
 
         if (!response.ok) {
           const responseText = await response.text();
@@ -269,7 +272,9 @@ function TeamChatPage({
 
   async function authenticateWithEmail(mode) {
     if (!supabase) {
-      setError("Supabase is not configured. Check your .env.local settings.");
+      setError(
+        "Supabase is not configured. Verify VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in .env.local, then restart the Vite dev server.",
+      );
       return;
     }
     if (!password) {
