@@ -66,7 +66,6 @@ function TeamChatPage({
   onHome,
   onSignUp,
   onLogin,
-  onNewChat,
   selectedAgent,
 }) {
   const [step, setStep] = useState("name");
@@ -238,15 +237,6 @@ function TeamChatPage({
     })();
   }
 
-  function startNewChat() {
-    if (isSending) return;
-    setMessages([]);
-    setMessage("");
-    setError("");
-    setNotice("");
-    onNewChat();
-  }
-
   function submitDetails(event) {
     event.preventDefault();
     setError("");
@@ -328,142 +318,243 @@ function TeamChatPage({
 
   return (
     <main className={`team-chat-page ${docked ? "docked" : ""}`}>
-      <header className="team-chat-header">
-        <button className="back-link" type="button" onClick={onHome}>
-          <span aria-hidden="true">←</span> Back to home
-        </button>
-        <div className="team-chat-header-actions">
-          {connected && (
-            <button
-              className="new-chat-button"
-              type="button"
-              onClick={startNewChat}
-              disabled={isSending}
-            >
-              New chat
-            </button>
-          )}
-          <a className="brand-mark" href="#top" aria-label="Singularity home">S</a>
-        </div>
-      </header>
+      <section className="team-chat-column">
+        <header className="team-chat-header">
+          <button className="back-link" type="button" onClick={onHome}>
+            <span aria-hidden="true">←</span> Back to home
+          </button>
+        </header>
 
-      {!authReady ? (
-        <div className="team-onboarding" role="status">Connecting...</div>
-      ) : connected ? (
-        <section className="team-chat-workspace">
-          {selectedAgent && (
-            <p className="team-chat-context">You selected {selectedAgent.name}.</p>
-          )}
-          <div className="team-chat-messages" aria-live="polite">
-            {messages.map((chatMessage, index) => (
-              <div
-                className={`chat-message ${chatMessage.role}`}
-                key={`${chatMessage.role}-${index}`}
-              >
-                <ReactMarkdown remarkPlugins={[remarkBreaks]}>
-                  {chatMessage.text ||
-                    (chatMessage.role === "assistant" && isSending ? "Thinking..." : "")}
-                </ReactMarkdown>
-              </div>
-            ))}
-            {error && <p className="team-chat-error">{error}</p>}
-          </div>
-          <form className="team-chat-compose expanded" onSubmit={sendMessage}>
-            <textarea
-              value={message}
-              onChange={(event) => setMessage(event.target.value)}
-              placeholder="Message your AI team..."
-              aria-label="Message your AI team"
-              rows="1"
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.shiftKey) {
-                  event.preventDefault();
-                  event.currentTarget.form.requestSubmit();
-                }
-              }}
-            />
-            <button
-              type="submit"
-              className="chat-send"
-              aria-label="Send message"
-              disabled={isSending || !message.trim()}
-            >
-              ↑
-            </button>
-          </form>
-        </section>
-      ) : (
-        <section className={`team-onboarding ${detailsReady ? "docked" : ""}`}>
-          {selectedAgent && (
-            <p className="team-chat-context">You selected {selectedAgent.name}.</p>
-          )}
-          <form className="team-chat-compose compact" onSubmit={submitDetails}>
-            <input
-              autoFocus
-              required
-              type={step === "email" ? "email" : "text"}
-              value={step === "email" ? email : name}
-              onChange={(event) =>
-                step === "email"
-                  ? setEmail(event.target.value)
-                  : setName(event.target.value)
-              }
-              placeholder={step === "email" ? "Where do I mail you?" : "What do I call you?"}
-              aria-label={step === "email" ? "Your email address" : "Your name"}
-              disabled={detailsReady}
-            />
-            {!detailsReady && (
+        {!authReady ? (
+          <div className="team-onboarding" role="status">Connecting...</div>
+        ) : connected ? (
+          <section className="team-chat-workspace">
+            {selectedAgent && (
+              <p className="team-chat-context">You selected {selectedAgent.name}.</p>
+            )}
+            <div className="team-chat-messages" aria-live="polite">
+              {messages.map((chatMessage, index) => (
+                <div
+                  className={`chat-message ${chatMessage.role}`}
+                  key={`${chatMessage.role}-${index}`}
+                >
+                  <ReactMarkdown remarkPlugins={[remarkBreaks]}>
+                    {chatMessage.text ||
+                      (chatMessage.role === "assistant" && isSending ? "Thinking..." : "")}
+                  </ReactMarkdown>
+                </div>
+              ))}
+              {error && <p className="team-chat-error">{error}</p>}
+            </div>
+            <form className="team-chat-compose expanded" onSubmit={sendMessage}>
+              <textarea
+                value={message}
+                onChange={(event) => setMessage(event.target.value)}
+                placeholder="Message your AI team..."
+                aria-label="Message your AI team"
+                rows="1"
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !event.shiftKey) {
+                    event.preventDefault();
+                    event.currentTarget.form.requestSubmit();
+                  }
+                }}
+              />
               <button
                 type="submit"
                 className="chat-send"
-                aria-label="Continue"
+                aria-label="Send message"
+                disabled={isSending || !message.trim()}
               >
                 ↑
               </button>
+            </form>
+          </section>
+        ) : (
+          <section className={`team-onboarding ${detailsReady ? "docked" : ""}`}>
+            {selectedAgent && (
+              <p className="team-chat-context">You selected {selectedAgent.name}.</p>
             )}
-          </form>
-
-          {detailsReady && (
-            <section className="team-password-gate">
+            <form className="team-chat-compose compact" onSubmit={submitDetails}>
               <input
-                className="auth-input"
-                autoComplete="current-password"
-                type="password"
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-                placeholder="Password"
-                aria-label="Password"
+                autoFocus
+                required
+                type={step === "email" ? "email" : "text"}
+                value={step === "email" ? email : name}
+                onChange={(event) =>
+                  step === "email"
+                    ? setEmail(event.target.value)
+                    : setName(event.target.value)
+                }
+                placeholder={step === "email" ? "Where do I mail you?" : "What do I call you?"}
+                aria-label={step === "email" ? "Your email address" : "Your name"}
+                disabled={detailsReady}
               />
-              <div className="team-password-actions">
+              {!detailsReady && (
                 <button
-                  className="auth-submit"
-                  type="button"
-                  disabled={isAuthenticating}
-                  onClick={() => authenticateWithEmail("signup")}
+                  type="submit"
+                  className="chat-send"
+                  aria-label="Continue"
                 >
-                  {isAuthenticating ? "Please wait..." : "Create account"}
+                  ↑
                 </button>
-                <button
-                  className="auth-submit"
-                  type="button"
-                  disabled={isAuthenticating}
-                  onClick={() => authenticateWithEmail("login")}
-                >
-                  Log in
-                </button>
+              )}
+            </form>
+
+            {detailsReady && (
+              <section className="team-password-gate">
+                <input
+                  className="auth-input"
+                  autoComplete="current-password"
+                  type="password"
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  placeholder="Password"
+                  aria-label="Password"
+                />
+                <div className="team-password-actions">
+                  <button
+                    className="auth-submit"
+                    type="button"
+                    disabled={isAuthenticating}
+                    onClick={() => authenticateWithEmail("signup")}
+                  >
+                    {isAuthenticating ? "Please wait..." : "Create account"}
+                  </button>
+                  <button
+                    className="auth-submit"
+                    type="button"
+                    disabled={isAuthenticating}
+                    onClick={() => authenticateWithEmail("login")}
+                  >
+                    Log in
+                  </button>
+                </div>
+              </section>
+            )}
+            {!detailsReady && (
+              <div className="auth-links">
+                <button type="button" onClick={onSignUp}>Sign up with password</button>
+                <button type="button" onClick={onLogin}>Log in</button>
               </div>
-            </section>
-          )}
-          {!detailsReady && (
-            <div className="auth-links">
-              <button type="button" onClick={onSignUp}>Sign up with password</button>
-              <button type="button" onClick={onLogin}>Log in</button>
-            </div>
-          )}
-          {error && <p className="team-chat-error">{error}</p>}
-          {notice && <p className="auth-notice" role="status">{notice}</p>}
+            )}
+            {error && <p className="team-chat-error">{error}</p>}
+            {notice && <p className="auth-notice" role="status">{notice}</p>}
+          </section>
+        )}
+      </section>
+
+      <aside className="manager-floor" aria-label="Project manager workspace">
+        <div className="manager-stage">
+          <video
+            className="manager-video"
+            autoPlay
+            loop
+            muted
+            playsInline
+            preload="metadata"
+            aria-label="Project manager"
+          >
+            <source src="/avatar/project-manager.mp4" type="video/mp4" />
+          </video>
+        </div>
+        <p className="manager-name">Project manager</p>
+        <section className="assigned-work">
+          <h2>Assigned work <em>0</em></h2>
+          <p>No tasks assigned yet.</p>
         </section>
-      )}
+      </aside>
+    </main>
+  );
+}
+
+const simulationRoles = [
+  {
+    role: "Customer Support Agent",
+    useCase:
+      "Answers size, shipping and return questions on WhatsApp, Instagram and email 24/7, and escalates only tricky cases.",
+  },
+  {
+    role: "Order & Inventory Manager",
+    useCase:
+      "Tracks stock across sizes and colours, flags low inventory and auto-creates restock orders with suppliers.",
+  },
+  {
+    role: "Social Media Manager",
+    useCase:
+      "Writes captions, schedules posts for new drops and replies to comments and DMs in your brand voice.",
+  },
+  {
+    role: "Sales & Abandoned Cart Agent",
+    useCase:
+      "Follows up with shoppers who left items in the cart, offers sizing help and recovers lost sales.",
+  },
+  {
+    role: "Product Listing Writer",
+    useCase:
+      "Turns product photos into SEO-ready titles, descriptions and tags for your store in seconds.",
+  },
+];
+
+function SimulationSlot({ index, item }) {
+  const [src, setSrc] = useState(null);
+
+  useEffect(() => {
+    return () => {
+      if (src) URL.revokeObjectURL(src);
+    };
+  }, [src]);
+
+  function onFileChange(event) {
+    const file = event.currentTarget.files?.[0];
+    if (file) setSrc(URL.createObjectURL(file));
+    event.currentTarget.value = "";
+  }
+
+  return (
+    <article className="simulation-slot">
+      <label className="simulation-upload">
+        {src ? (
+          <img src={src} alt={`${item.role} screenshot`} />
+        ) : (
+          <span>Click to upload screenshot</span>
+        )}
+        <input
+          type="file"
+          accept="image/*"
+          aria-label={`Upload screenshot for ${item.role}`}
+          onChange={onFileChange}
+        />
+      </label>
+      <div className="simulation-role">
+        <span className="simulation-number">AI Employee #{index + 1}</span>
+        <h2>{item.role}</h2>
+        <p className="simulation-use-case">Use case</p>
+        <p>{item.useCase}</p>
+      </div>
+    </article>
+  );
+}
+
+function SimulationsPage({ onHome }) {
+  return (
+    <main className="simulations-page">
+      <div className="simulations-content">
+        <button className="simulation-back" type="button" onClick={onHome}>
+          <span aria-hidden="true">←</span> Back to home
+        </button>
+        <p className="simulation-eyebrow">Simulation</p>
+        <h1>How a Clothing Brand Can Be Automated</h1>
+        <p className="simulation-intro">
+          Five AI employees that run the busy work of a fashion brand — so your
+          team can focus on design and growth.
+        </p>
+        <div className="simulation-list">
+          {simulationRoles.map((item, index) => (
+            <SimulationSlot key={item.role} index={index} item={item} />
+          ))}
+        </div>
+      </div>
     </main>
   );
 }
@@ -473,7 +564,9 @@ export default function App() {
   const [cartOpen, setCartOpen] = useState(false);
   const [selectedAgent, setSelectedAgent] = useState(null);
   const [page, setPage] = useState(
-    window.location.hash === "#team" || window.location.hash === "#download"
+    window.location.pathname.replace(/\/+$/, "") === "/simulations"
+      ? "simulations"
+      : window.location.hash === "#team" || window.location.hash === "#download"
       ? "team"
       : window.location.hash === "#signup"
         ? "signup"
@@ -486,7 +579,9 @@ export default function App() {
 
   useEffect(() => {
     const syncHash = () => {
-      if (window.location.hash === "#team" || window.location.hash === "#download") {
+      if (window.location.pathname.replace(/\/+$/, "") === "/simulations") {
+        setPage("simulations");
+      } else if (window.location.hash === "#team" || window.location.hash === "#download") {
         setPage("team");
       } else if (window.location.hash === "#signup") {
         setPage("signup");
@@ -500,7 +595,11 @@ export default function App() {
     };
 
     window.addEventListener("hashchange", syncHash);
-    return () => window.removeEventListener("hashchange", syncHash);
+    window.addEventListener("popstate", syncHash);
+    return () => {
+      window.removeEventListener("hashchange", syncHash);
+      window.removeEventListener("popstate", syncHash);
+    };
   }, []);
 
   function scrollToAgents(event) {
@@ -519,6 +618,13 @@ export default function App() {
     setPage("equity");
   }
 
+  function openSimulations(event) {
+    event?.preventDefault();
+    window.history.pushState(null, "", "/simulations");
+    setPage("simulations");
+    window.scrollTo({ top: 0 });
+  }
+
   function openTeam() {
     window.history.pushState(
       null,
@@ -532,10 +638,6 @@ export default function App() {
     setSelectedAgent(agent);
     setCartOpen(false);
     openTeam();
-  }
-
-  function startNewChat() {
-    setSelectedAgent(null);
   }
 
   function addToCart(agent) {
@@ -571,9 +673,17 @@ export default function App() {
   }
 
   function goHome() {
-    history.pushState(null, "", window.location.pathname + window.location.search);
+    const pathname =
+      window.location.pathname.replace(/\/+$/, "") === "/simulations"
+        ? "/"
+        : window.location.pathname;
+    history.pushState(null, "", pathname + window.location.search);
     setPage("home");
     window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  if (page === "simulations") {
+    return <SimulationsPage onHome={goHome} />;
   }
 
   if (page === "team") {
@@ -582,7 +692,6 @@ export default function App() {
         onHome={goHome}
         onSignUp={openSignUp}
         onLogin={openLogin}
-        onNewChat={startNewChat}
         selectedAgent={selectedAgent}
       />
     );
@@ -628,6 +737,7 @@ export default function App() {
             <a href="#agents">AI team</a>
             <a href="#contact">Contact</a>
             <a href="#equity" onClick={openEquity}>Earn equity</a>
+            <a href="/simulations" onClick={openSimulations}>Simulation</a>
           </nav>
 
           <a
