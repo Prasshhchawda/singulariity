@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import "./App.css";
@@ -7,6 +7,18 @@ import PartnerPage from "./PartnerPage";
 import LoginPage from "./pages/Login";
 import SignupPage from "./pages/Signup";
 import { supabase } from "./lib/supabase";
+import {
+  createConversation,
+  deleteConversation,
+  loadConversations,
+  loadMessages,
+  renameConversation,
+  saveMessage,
+} from "./services/chatService";
+import {
+  createLocalConversationTitle,
+  normalizeGeneratedTitle,
+} from "./services/chatTitle";
 import { saveUserProfile } from "./services/profileService";
 
 const agents = [
@@ -53,6 +65,42 @@ const agents = [
 ];
 
 const ACTIVE_AGENT = "Project manager";
+const conversationDateGroups = [
+  "Today",
+  "Yesterday",
+  "Previous 7 days",
+  "Older",
+];
+
+function getConversationDateGroup(conversation, now = new Date()) {
+  const updatedAt = new Date(
+    conversation.updated_at || conversation.created_at || 0,
+  );
+  if (Number.isNaN(updatedAt.getTime())) return "Older";
+
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const updatedDay = new Date(
+    updatedAt.getFullYear(),
+    updatedAt.getMonth(),
+    updatedAt.getDate(),
+  );
+  const daysAgo = Math.round((today.getTime() - updatedDay.getTime()) / 86400000);
+
+  if (daysAgo <= 0) return "Today";
+  if (daysAgo === 1) return "Yesterday";
+  if (daysAgo <= 7) return "Previous 7 days";
+  return "Older";
+}
+
+function groupConversationsByDate(conversations) {
+  const groups = new Map(conversationDateGroups.map((label) => [label, []]));
+
+  conversations.forEach((conversation) => {
+    groups.get(getConversationDateGroup(conversation)).push(conversation);
+  });
+
+  return groups;
+}
 
 function ArrowIcon() {
   return (
@@ -78,10 +126,33 @@ function TeamChatPage({
   const [authReady, setAuthReady] = useState(!supabase);
   const [isAuthenticating, setIsAuthenticating] = useState(false);
   const [isSending, setIsSending] = useState(false);
+  const [isLoadingChats, setIsLoadingChats] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [messages, setMessages] = useState([]);
-  const docked = detailsReady || messages.length > 0 || connected;
+  const [conversations, setConversations] = useState([]);
+  const [activeConversationId, setActiveConversationId] = useState(null);
+  const [currentUserId, setCurrentUserId] = useState(null);
+  const [currentUser, setCurrentUser] = useState(null);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  const [renamingConversationId, setRenamingConversationId] = useState(null);
+  const [renameTitle, setRenameTitle] = useState("");
+  const [managingConversationId, setManagingConversationId] = useState(null);
+  const chatLoadId = useRef(0);
+  const sendInProgress = useRef(false);
+  const filteredConversations = conversations.filter((conversation) =>
+    (conversation.title || "")
+      .toLocaleLowerCase()
+      .includes(searchQuery.trim().toLocaleLowerCase()),
+  );
+  const conversationGroups = groupConversationsByDate(filteredConversations);
+  const accountName =
+    currentUser?.user_metadata?.name ||
+    currentUser?.user_metadata?.full_name ||
+    currentUser?.email?.split("@")[0] ||
+    "Guest";
+  const accountEmail = currentUser?.email || "Sign in to save conversations";
 
   useEffect(() => {
     if (!supabase) return undefined;
@@ -91,7 +162,18 @@ function TeamChatPage({
       (_event, session) => {
         if (active) {
           setConnected(Boolean(session));
+          setCurrentUserId(session?.user?.id || null);
+          setCurrentUser(session?.user || null);
           setAuthReady(true);
+
+          if (!session) {
+            chatLoadId.current += 1;
+            setMessages([]);
+            setConversations([]);
+            setActiveConversationId(null);
+            setIsLoadingChats(false);
+            setCurrentUser(null);
+          }
         }
       },
     );
@@ -100,6 +182,8 @@ function TeamChatPage({
       if (!active) return;
       if (sessionError) setError(sessionError.message);
       setConnected(Boolean(data.session));
+      setCurrentUserId(data.session?.user?.id || null);
+      setCurrentUser(data.session?.user || null);
       setAuthReady(true);
     });
 
@@ -109,11 +193,201 @@ function TeamChatPage({
     };
   }, []);
 
-  function sendMessage(event) {
+  useEffect(() => {
+    if (!connected || !currentUserId) return undefined;
+
+    let active = true;
+    const requestId = ++chatLoadId.current;
+
+    async function fetchChats() {
+      setIsLoadingChats(true);
+      setMessages([]);
+      setConversations([]);
+      setActiveConversationId(null);
+      setError("");
+
+      try {
+        const chats = await loadConversations(currentUserId);
+        if (!active || requestId !== chatLoadId.current) return;
+
+        setConversations(chats);
+
+        if (chats.length) {
+          const latest = chats[0];
+          const chatMessages = await loadMessages(latest.id, currentUserId);
+          if (!active || requestId !== chatLoadId.current) return;
+
+          setActiveConversationId(latest.id);
+          setMessages(chatMessages);
+        }
+      } catch (loadError) {
+        if (active && requestId === chatLoadId.current) {
+          setError(loadError.message);
+        }
+      } finally {
+        if (active && requestId === chatLoadId.current) {
+          setIsLoadingChats(false);
+        }
+      }
+    }
+
+    fetchChats();
+
+    return () => {
+      active = false;
+    };
+  }, [connected, currentUserId]);
+
+  function startNewChat() {
+    if (sendInProgress.current || isLoadingChats) return;
+
+    chatLoadId.current += 1;
+    setActiveConversationId(null);
+    setMessages([]);
+    setMessage("");
+    setError("");
+    setRenamingConversationId(null);
+    setIsSidebarOpen(false);
+  }
+
+  async function openConversation(chat) {
+    if (
+      sendInProgress.current ||
+      isLoadingChats ||
+      !currentUserId ||
+      chat.id === activeConversationId
+    ) {
+      return;
+    }
+
+    const requestId = ++chatLoadId.current;
+    setActiveConversationId(chat.id);
+    setMessages([]);
+    setError("");
+    setIsLoadingChats(true);
+    setIsSidebarOpen(false);
+
+    try {
+      const chatMessages = await loadMessages(chat.id, currentUserId);
+      if (requestId === chatLoadId.current) setMessages(chatMessages);
+    } catch (loadError) {
+      if (requestId === chatLoadId.current) setError(loadError.message);
+    } finally {
+      if (requestId === chatLoadId.current) setIsLoadingChats(false);
+    }
+  }
+
+  async function requestConversationTitle(firstMessage, accessToken) {
+    const response = await fetch(
+      `${import.meta.env.VITE_API_URL}/api/agent`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({ titlePrompt: firstMessage }),
+      },
+    );
+
+    let result;
+    try {
+      result = await response.json();
+    } catch {
+      throw new Error("The title service returned an invalid response.");
+    }
+
+    if (!response.ok) {
+      throw new Error(result.error || "Could not generate a conversation title.");
+    }
+
+    const title = normalizeGeneratedTitle(result.title);
+    if (!title) throw new Error("The title service returned an unsuitable title.");
+    return title;
+  }
+
+  function beginRename(chat) {
+    if (sendInProgress.current || isLoadingChats || managingConversationId) return;
+    setRenamingConversationId(chat.id);
+    setRenameTitle(chat.title || "");
+    setError("");
+  }
+
+  async function saveConversationRename(event, chat) {
+    event.preventDefault();
+    const title = renameTitle.trim().slice(0, 80);
+    if (!title) {
+      setError("Enter a title for this conversation.");
+      return;
+    }
+    if (
+      !currentUserId ||
+      managingConversationId ||
+      sendInProgress.current ||
+      isLoadingChats
+    ) {
+      return;
+    }
+
+    setManagingConversationId(chat.id);
+    setError("");
+    try {
+      await renameConversation(chat.id, currentUserId, title);
+      setConversations((current) =>
+        current.map((conversation) =>
+          conversation.id === chat.id ? { ...conversation, title } : conversation,
+        ),
+      );
+      setRenamingConversationId(null);
+    } catch (renameError) {
+      setError(renameError.message);
+    } finally {
+      setManagingConversationId(null);
+    }
+  }
+
+  async function removeConversation(chat) {
+    if (
+      !currentUserId ||
+      managingConversationId ||
+      isLoadingChats ||
+      sendInProgress.current
+    ) {
+      return;
+    }
+    const confirmed = window.confirm(
+      `Delete "${chat.title}" and its messages? This cannot be undone.`,
+    );
+    if (!confirmed) return;
+
+    setManagingConversationId(chat.id);
+    setError("");
+    try {
+      await deleteConversation(chat.id, currentUserId);
+      setConversations((current) =>
+        current.filter((conversation) => conversation.id !== chat.id),
+      );
+      if (activeConversationId === chat.id) {
+        chatLoadId.current += 1;
+        setActiveConversationId(null);
+        setMessages([]);
+      }
+      if (renamingConversationId === chat.id) {
+        setRenamingConversationId(null);
+      }
+    } catch (deleteError) {
+      setError(deleteError.message);
+    } finally {
+      setManagingConversationId(null);
+    }
+  }
+
+  async function sendMessage(event) {
     event.preventDefault();
     const prompt = message.trim();
-    if (!prompt || isSending) return;
+    if (!prompt || sendInProgress.current || isLoadingChats) return;
 
+    sendInProgress.current = true;
     const history = [...messages, { role: "user", text: prompt }].map(
       ({ role, text }) => ({ role, text }),
     );
@@ -126,115 +400,173 @@ function TeamChatPage({
     setIsSending(true);
     setError("");
 
-    (async () => {
-      try {
-        const { data, error: sessionError } = await supabase.auth.getSession();
-        if (sessionError) throw sessionError;
-        if (!data.session) throw new Error("Please log in to continue.");
+    try {
+      const { data, error: sessionError } = await supabase.auth.getSession();
+      if (sessionError) throw sessionError;
+      if (!data.session) throw new Error("Please log in to continue.");
 
-        const response = await fetch(
-          `${import.meta.env.VITE_API_URL}/api/agent`,
+      const userId = data.session.user.id;
+      let conversationId = activeConversationId;
+      let generatedTitlePromise = null;
+      let fallbackTitle = "";
+
+      if (!conversationId) {
+        fallbackTitle = createLocalConversationTitle(prompt);
+        conversationId = await createConversation(userId, fallbackTitle);
+        const now = new Date().toISOString();
+        setActiveConversationId(conversationId);
+        setConversations((current) => [
           {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Authorization: `Bearer ${data.session.access_token}`,
-            },
-            body: JSON.stringify({
-              history,
-            }),
+            id: conversationId,
+            title: fallbackTitle,
+            created_at: now,
+            updated_at: now,
           },
-        );
-
-        if (!response.ok) {
-          const responseText = await response.text();
-          let result;
-          try {
-            result = responseText ? JSON.parse(responseText) : {};
-          } catch {
-            throw new Error("The AI service returned an invalid response.");
-          }
-          const errorMessage = [result.error, result.details]
-            .filter(Boolean)
-            .join(": ");
-          throw new Error(errorMessage || "The AI could not answer right now.");
-        }
-
-        if (!response.body) {
-          throw new Error("The AI service did not return a readable stream.");
-        }
-
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let pending = "";
-        let reply = "";
-
-        function appendEvent(event) {
-          const data = event
-            .split(/\r?\n/)
-            .filter((line) => line.startsWith("data:"))
-            .map((line) => line.slice(5).trimStart())
-            .join("\n");
-          if (!data || data === "[DONE]") return;
-
-          let chunk;
-          try {
-            chunk = JSON.parse(data);
-          } catch {
-            throw new Error("The AI service returned an invalid stream.");
-          }
-
-          if (chunk?.error) {
-            throw new Error(
-              typeof chunk.error === "string"
-                ? chunk.error
-                : chunk.error.message || "The AI stream failed. Please retry.",
-            );
-          }
-
-          const text = chunk?.candidates?.[0]?.content?.parts
-            ?.map((part) => part.text)
-            .filter(Boolean)
-            .join("");
-          if (text) {
-            reply += text;
-            setMessages((current) =>
-              current.map((entry, index) =>
-                index === current.length - 1
-                  ? { ...entry, text: entry.text + text }
-                  : entry,
-              ),
-            );
-          }
-        }
-
-        while (true) {
-          const { value, done } = await reader.read();
-          pending += decoder.decode(value, { stream: !done });
-          const events = pending.split(/\r?\n\r?\n/);
-          pending = events.pop() || "";
-          events.forEach(appendEvent);
-          if (done) {
-            if (pending.trim()) appendEvent(pending);
-            break;
-          }
-        }
-
-        if (!reply) {
-          throw new Error("The AI returned an empty reply.");
-        }
-      } catch (requestError) {
-        setMessages((current) =>
-          current.filter(
-            (entry, index) =>
-              !(index === current.length - 1 && entry.role === "assistant" && !entry.text),
-          ),
-        );
-        setError(requestError.message);
-      } finally {
-        setIsSending(false);
+          ...current,
+        ]);
+        generatedTitlePromise = requestConversationTitle(
+          prompt,
+          data.session.access_token,
+        ).catch((titleError) => {
+          console.warn(
+            "Conversation title generation failed; keeping the local title.",
+            titleError,
+          );
+          return null;
+        });
       }
-    })();
+
+      await saveMessage(conversationId, userId, "user", prompt);
+
+      const response = await fetch(
+        `${import.meta.env.VITE_API_URL}/api/agent`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${data.session.access_token}`,
+          },
+          body: JSON.stringify({ history }),
+        },
+      );
+
+      if (!response.ok) {
+        const responseText = await response.text();
+        let result;
+        try {
+          result = responseText ? JSON.parse(responseText) : {};
+        } catch {
+          throw new Error("The AI service returned an invalid response.");
+        }
+        const errorMessage = [result.error, result.details]
+          .filter(Boolean)
+          .join(": ");
+        throw new Error(errorMessage || "The AI could not answer right now.");
+      }
+
+      if (!response.body) {
+        throw new Error("The AI service did not return a readable stream.");
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let pending = "";
+      let reply = "";
+
+      function appendEvent(event) {
+        const eventData = event
+          .split(/\r?\n/)
+          .filter((line) => line.startsWith("data:"))
+          .map((line) => line.slice(5).trimStart())
+          .join("\n");
+        if (!eventData || eventData === "[DONE]") return;
+
+        let chunk;
+        try {
+          chunk = JSON.parse(eventData);
+        } catch {
+          throw new Error("The AI service returned an invalid stream.");
+        }
+
+        if (chunk?.error) {
+          throw new Error(
+            typeof chunk.error === "string"
+              ? chunk.error
+              : chunk.error.message || "The AI stream failed. Please retry.",
+          );
+        }
+
+        const text = chunk?.candidates?.[0]?.content?.parts
+          ?.map((part) => part.text)
+          .filter(Boolean)
+          .join("");
+        if (text) {
+          reply += text;
+          setMessages((current) =>
+            current.map((entry, index) =>
+              index === current.length - 1
+                ? { ...entry, text: entry.text + text }
+                : entry,
+            ),
+          );
+        }
+      }
+
+      while (true) {
+        const { value, done } = await reader.read();
+        pending += decoder.decode(value, { stream: !done });
+        const events = pending.split(/\r?\n\r?\n/);
+        pending = events.pop() || "";
+        events.forEach(appendEvent);
+        if (done) {
+          if (pending.trim()) appendEvent(pending);
+          break;
+        }
+      }
+
+      if (!reply) {
+        throw new Error("The AI returned an empty reply.");
+      }
+
+      await saveMessage(conversationId, userId, "assistant", reply);
+      const updatedAt = new Date().toISOString();
+      setConversations((current) =>
+        current
+          .map((conversation) =>
+            conversation.id === conversationId
+              ? { ...conversation, updated_at: updatedAt }
+              : conversation,
+          )
+          .sort((left, right) =>
+            right.updated_at.localeCompare(left.updated_at),
+          ),
+      );
+
+      if (generatedTitlePromise) {
+        const generatedTitle = await generatedTitlePromise;
+        if (generatedTitle && generatedTitle !== fallbackTitle) {
+          await renameConversation(conversationId, userId, generatedTitle);
+          setConversations((current) =>
+            current.map((conversation) =>
+              conversation.id === conversationId
+                ? { ...conversation, title: generatedTitle }
+                : conversation,
+            ),
+          );
+        }
+      }
+    } catch (requestError) {
+      setMessages((current) => {
+        const last = current[current.length - 1];
+        return last?.role === "assistant" && !last.text
+          ? current.slice(0, -1)
+          : current;
+      });
+      setError(requestError.message);
+    } finally {
+      sendInProgress.current = false;
+      setIsSending(false);
+    }
   }
 
   function submitDetails(event) {
@@ -293,6 +625,8 @@ function TeamChatPage({
         if (data.session) {
           await saveUserProfile(data.user, name.trim());
           setConnected(true);
+          setCurrentUserId(data.user.id);
+          setCurrentUser(data.user);
         } else {
           setNotice("Check your email to confirm your account. The database trigger creates your profile securely.");
         }
@@ -308,6 +642,8 @@ function TeamChatPage({
           name.trim();
         await saveUserProfile(data.user, profileName);
         setConnected(true);
+        setCurrentUserId(data.user.id);
+        setCurrentUser(data.user);
       }
     } catch (authError) {
       setError(authError.message);
@@ -317,9 +653,217 @@ function TeamChatPage({
   }
 
   return (
-    <main className={`team-chat-page ${docked ? "docked" : ""}`}>
+    <main className="team-chat-page">
+      <aside
+        className={`chat-sidebar ${isSidebarOpen ? "open" : ""}`}
+        aria-label="Chat history"
+      >
+        <div className="chat-sidebar-top">
+          <button className="chat-sidebar-brand" type="button" onClick={onHome}>
+            <span className="chat-sidebar-brand-mark" aria-hidden="true">S</span>
+            <span>Singularity</span>
+          </button>
+          <button
+            className="new-chat-button"
+            type="button"
+            onClick={startNewChat}
+            disabled={!connected || isSending || isLoadingChats}
+          >
+            <svg viewBox="0 0 20 20" aria-hidden="true">
+              <path d="M10 4v12M4 10h12" />
+            </svg>
+            <span>New chat</span>
+          </button>
+          <label className="chat-search">
+            <svg viewBox="0 0 20 20" aria-hidden="true">
+              <circle cx="8.75" cy="8.75" r="5.75" />
+              <path d="m13 13 4 4" />
+            </svg>
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+              placeholder="Search conversations"
+              aria-label="Search conversations"
+              disabled={!connected}
+            />
+          </label>
+        </div>
+
+        <nav className="chat-sidebar-conversations" aria-label="Recent conversations">
+          {!connected ? (
+            <p className="chat-sidebar-message">Sign in to save conversations.</p>
+          ) : isLoadingChats ? (
+            <p className="chat-sidebar-message" role="status">
+              Loading conversations...
+            </p>
+          ) : conversations.length === 0 ? (
+            error ? (
+              <p className="chat-sidebar-error" role="alert">
+                Could not load conversations. See the chat area for details.
+              </p>
+            ) : (
+              <p className="chat-sidebar-message">
+                Your conversations will appear here.
+              </p>
+            )
+          ) : filteredConversations.length === 0 ? (
+            <p className="chat-sidebar-message">No matching conversations.</p>
+          ) : (
+            conversationDateGroups.map((groupName) => {
+              const chats = conversationGroups.get(groupName);
+              if (!chats?.length) return null;
+
+              return (
+                <section className="chat-history-group" key={groupName}>
+                  <h2>{groupName}</h2>
+                  {chats.map((chat) => (
+                    <div
+                      className={`chat-history-row ${
+                        activeConversationId === chat.id ? "active" : ""
+                      }`}
+                      key={chat.id}
+                    >
+                      {renamingConversationId === chat.id ? (
+                        <form
+                          className="conversation-rename-form"
+                          onSubmit={(event) => saveConversationRename(event, chat)}
+                        >
+                          <input
+                            autoFocus
+                            maxLength={80}
+                            value={renameTitle}
+                            onChange={(event) => setRenameTitle(event.target.value)}
+                            aria-label="Conversation title"
+                            disabled={
+                              managingConversationId === chat.id ||
+                              isLoadingChats ||
+                              isSending
+                            }
+                          />
+                          <div>
+                            <button
+                              type="submit"
+                              disabled={
+                                managingConversationId === chat.id ||
+                                isLoadingChats ||
+                                isSending
+                              }
+                            >
+                              Save
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setRenamingConversationId(null)}
+                              disabled={
+                                managingConversationId === chat.id ||
+                                isLoadingChats ||
+                                isSending
+                              }
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </form>
+                      ) : (
+                        <>
+                          <button
+                            className="chat-history-item"
+                            type="button"
+                            onClick={() => openConversation(chat)}
+                            disabled={
+                              isSending ||
+                              isLoadingChats ||
+                              Boolean(managingConversationId)
+                            }
+                            aria-current={
+                              activeConversationId === chat.id ? "page" : undefined
+                            }
+                          >
+                            {chat.title || "Untitled conversation"}
+                          </button>
+                          <details className="chat-history-menu">
+                            <summary aria-label={`Options for ${chat.title || "conversation"}`}>
+                              <svg viewBox="0 0 20 20" aria-hidden="true">
+                                <circle cx="4" cy="10" r="1" />
+                                <circle cx="10" cy="10" r="1" />
+                                <circle cx="16" cy="10" r="1" />
+                              </svg>
+                            </summary>
+                            <div className="chat-history-menu-items">
+                              <button
+                                type="button"
+                                onClick={(event) => {
+                                  event.currentTarget.closest("details")?.removeAttribute("open");
+                                  beginRename(chat);
+                                }}
+                                disabled={
+                                  isSending ||
+                                  isLoadingChats ||
+                                  Boolean(managingConversationId)
+                                }
+                              >
+                                Rename
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(event) => {
+                                  event.currentTarget.closest("details")?.removeAttribute("open");
+                                  removeConversation(chat);
+                                }}
+                                disabled={
+                                  isSending ||
+                                  isLoadingChats ||
+                                  Boolean(managingConversationId)
+                                }
+                              >
+                                Delete
+                              </button>
+                            </div>
+                          </details>
+                        </>
+                      )}
+                    </div>
+                  ))}
+                </section>
+              );
+            })
+          )}
+        </nav>
+
+        <div className="chat-sidebar-account">
+          <span className="chat-account-avatar" aria-hidden="true">
+            {accountName.charAt(0).toLocaleUpperCase()}
+          </span>
+          <span className="chat-account-details">
+            <strong>{accountName}</strong>
+            <span>{accountEmail}</span>
+          </span>
+        </div>
+      </aside>
+
+      {isSidebarOpen && (
+        <button
+          className="chat-sidebar-backdrop"
+          type="button"
+          aria-label="Close chat history"
+          onClick={() => setIsSidebarOpen(false)}
+        />
+      )}
+
       <section className="team-chat-column">
         <header className="team-chat-header">
+          <button
+            className="chat-sidebar-toggle"
+            type="button"
+            aria-label={isSidebarOpen ? "Close chat history" : "Open chat history"}
+            aria-expanded={isSidebarOpen}
+            onClick={() => setIsSidebarOpen((open) => !open)}
+          >
+            <svg viewBox="0 0 20 20" aria-hidden="true">
+              <path d="M3 5h14M3 10h14M3 15h14" />
+            </svg>
+          </button>
           <button className="back-link" type="button" onClick={onHome}>
             <span aria-hidden="true">←</span> Back to home
           </button>
@@ -333,10 +877,15 @@ function TeamChatPage({
               <p className="team-chat-context">You selected {selectedAgent.name}.</p>
             )}
             <div className="team-chat-messages" aria-live="polite">
+              {messages.length === 0 && !isLoadingChats && !error && (
+                <p className="chat-empty">
+                  Start a new conversation with your AI team.
+                </p>
+              )}
               {messages.map((chatMessage, index) => (
                 <div
                   className={`chat-message ${chatMessage.role}`}
-                  key={`${chatMessage.role}-${index}`}
+                  key={`${activeConversationId}-${chatMessage.role}-${index}`}
                 >
                   <ReactMarkdown remarkPlugins={[remarkBreaks]}>
                     {chatMessage.text ||
@@ -353,6 +902,7 @@ function TeamChatPage({
                 placeholder="Message your AI team..."
                 aria-label="Message your AI team"
                 rows="1"
+                disabled={isLoadingChats}
                 onKeyDown={(event) => {
                   if (event.key === "Enter" && !event.shiftKey) {
                     event.preventDefault();
@@ -364,7 +914,7 @@ function TeamChatPage({
                 type="submit"
                 className="chat-send"
                 aria-label="Send message"
-                disabled={isSending || !message.trim()}
+                disabled={isSending || isLoadingChats || !message.trim()}
               >
                 ↑
               </button>
@@ -468,74 +1018,6 @@ function TeamChatPage({
   );
 }
 
-const simulationRoles = [
-  {
-    role: "Customer Support Agent",
-    useCase:
-      "Answers size, shipping and return questions on WhatsApp, Instagram and email 24/7, and escalates only tricky cases.",
-  },
-  {
-    role: "Order & Inventory Manager",
-    useCase:
-      "Tracks stock across sizes and colours, flags low inventory and auto-creates restock orders with suppliers.",
-  },
-  {
-    role: "Social Media Manager",
-    useCase:
-      "Writes captions, schedules posts for new drops and replies to comments and DMs in your brand voice.",
-  },
-  {
-    role: "Sales & Abandoned Cart Agent",
-    useCase:
-      "Follows up with shoppers who left items in the cart, offers sizing help and recovers lost sales.",
-  },
-  {
-    role: "Product Listing Writer",
-    useCase:
-      "Turns product photos into SEO-ready titles, descriptions and tags for your store in seconds.",
-  },
-];
-
-function SimulationSlot({ index, item }) {
-  const [src, setSrc] = useState(null);
-
-  useEffect(() => {
-    return () => {
-      if (src) URL.revokeObjectURL(src);
-    };
-  }, [src]);
-
-  function onFileChange(event) {
-    const file = event.currentTarget.files?.[0];
-    if (file) setSrc(URL.createObjectURL(file));
-    event.currentTarget.value = "";
-  }
-
-  return (
-    <article className="simulation-slot">
-      <label className="simulation-upload">
-        {src ? (
-          <img src={src} alt={`${item.role} screenshot`} />
-        ) : (
-          <span>Click to upload screenshot</span>
-        )}
-        <input
-          type="file"
-          accept="image/*"
-          aria-label={`Upload screenshot for ${item.role}`}
-          onChange={onFileChange}
-        />
-      </label>
-      <div className="simulation-role">
-        <span className="simulation-number">AI Employee #{index + 1}</span>
-        <h2>{item.role}</h2>
-        <p className="simulation-use-case">Use case</p>
-        <p>{item.useCase}</p>
-      </div>
-    </article>
-  );
-}
-
 function SimulationsPage({ onHome }) {
   return (
     <main className="simulations-page">
@@ -543,17 +1025,6 @@ function SimulationsPage({ onHome }) {
         <button className="simulation-back" type="button" onClick={onHome}>
           <span aria-hidden="true">←</span> Back to home
         </button>
-        <p className="simulation-eyebrow">Simulation</p>
-        <h1>How a Clothing Brand Can Be Automated</h1>
-        <p className="simulation-intro">
-          Five AI employees that run the busy work of a fashion brand — so your
-          team can focus on design and growth.
-        </p>
-        <div className="simulation-list">
-          {simulationRoles.map((item, index) => (
-            <SimulationSlot key={item.role} index={index} item={item} />
-          ))}
-        </div>
       </div>
     </main>
   );

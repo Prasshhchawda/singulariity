@@ -46,6 +46,83 @@ export async function onRequestPost({ request, env }) {
     return Response.json({ error: "Request body must be a JSON object." }, { status: 400 });
   }
 
+  if ("titlePrompt" in body) {
+    if (
+      typeof body.titlePrompt !== "string" ||
+      !body.titlePrompt.trim() ||
+      body.titlePrompt.length > 4000
+    ) {
+      return Response.json(
+        { error: "A non-empty message under 4000 characters is required." },
+        { status: 400 },
+      );
+    }
+
+    const geminiModel = env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+    let titleResponse;
+    try {
+      titleResponse = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}:generateContent`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": env.GEMINI_API_KEY,
+          },
+          body: JSON.stringify({
+            systemInstruction: {
+              parts: [{
+                text: "Create a specific, concise title for the user's conversation. Return only 3 to 6 words, with no quotes or explanation. Describe the user's actual topic, not a generic chat label.",
+              }],
+            },
+            contents: [{
+              role: "user",
+              parts: [{ text: body.titlePrompt.trim() }],
+            }],
+            generationConfig: { temperature: 0.2, maxOutputTokens: 48 },
+          }),
+        },
+      );
+    } catch (error) {
+      console.error("Gemini title request failed", error);
+      return Response.json(
+        { error: "The title service could not be reached." },
+        { status: 502 },
+      );
+    }
+
+    if (!titleResponse.ok) {
+      console.error("Gemini title API error:", titleResponse.status);
+      return Response.json(
+        { error: "The title service could not generate a title." },
+        { status: 502 },
+      );
+    }
+
+    let titleResult;
+    try {
+      titleResult = await titleResponse.json();
+    } catch {
+      return Response.json(
+        { error: "The title service returned an invalid response." },
+        { status: 502 },
+      );
+    }
+
+    const title = titleResult?.candidates?.[0]?.content?.parts
+      ?.map((part) => part.text)
+      .filter(Boolean)
+      .join("")
+      .trim();
+    if (!title) {
+      return Response.json(
+        { error: "The title service returned an empty title." },
+        { status: 502 },
+      );
+    }
+    return Response.json({ title });
+  }
+
   const { history } = body;
   if (
     !Array.isArray(history) ||

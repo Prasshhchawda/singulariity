@@ -83,6 +83,52 @@ app.post("/api/agent", async (request, response) => {
       return;
     }
 
+    if (
+      request.body &&
+      typeof request.body === "object" &&
+      "titlePrompt" in request.body
+    ) {
+      const titlePrompt = request.body.titlePrompt;
+      if (
+        typeof titlePrompt !== "string" ||
+        !titlePrompt.trim() ||
+        titlePrompt.length > 4000
+      ) {
+        response
+          .status(400)
+          .json({ error: "A non-empty message under 4000 characters is required." });
+        return;
+      }
+
+      const apiKey = process.env.GEMINI_API_KEY;
+      if (!apiKey) {
+        response.status(503).json({ error: "The AI service is not configured." });
+        return;
+      }
+
+      const ai = new GoogleGenAI({ apiKey });
+      const titleResult = await ai.models.generateContent({
+        model: geminiModel,
+        contents: [{
+          role: "user",
+          parts: [{ text: titlePrompt.trim() }],
+        }],
+        config: {
+          systemInstruction:
+            "Create a specific, concise title for the user's conversation. Return only 3 to 6 words, with no quotes or explanation. Describe the user's actual topic, not a generic chat label.",
+          temperature: 0.2,
+          maxOutputTokens: 48,
+        },
+      });
+      const title = titleResult.text?.trim();
+      if (!title) {
+        response.status(502).json({ error: "The title service returned an empty title." });
+        return;
+      }
+      response.json({ title });
+      return;
+    }
+
     const history = request.body?.history;
     if (
       !Array.isArray(history) ||
