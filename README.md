@@ -37,6 +37,18 @@ python rag.py ask demo-brand "Which product has the lowest average rating?"
 
 The demo data is in [`clients/demo-brand/`](./clients/demo-brand/). Text and Markdown ingestion uses File Search's whitespace chunking with a 100-word maximum and no overlap. The API does not return per-document chunk counts, so the ingestion output reports the expected count from that configured rule; for PDFs it explicitly says the count is not exposed. Run `python rag.py ingest <brand-name>` again to index additional files for that client; files already in its store are skipped. The older `python test_questions.py <brand-name>` command runs ten sample questions.
 
+## AI Product Manager
+
+The standalone product manager reads `prompts/system.md`, `prompts/examples.md`, all Markdown files in `knowledge/`, and `memory/notes.md` on every request. It sends that context directly to Gemini using `gemini-3.5-flash-lite`; it does not use File Search or a vector database.
+
+Add `GEMINI_API_KEY=...` to the root `.env` file (which is ignored by Git), then ask a question:
+
+```powershell
+python product_manager.py "What should we prioritize next?"
+```
+
+The prompt, examples, knowledge, and notes in this repository are sample content. Replace or update them with your own product context before relying on recommendations.
+
 Currently, two official plugins are available:
 
 - [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
