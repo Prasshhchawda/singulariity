@@ -4,12 +4,14 @@ This template provides a minimal setup to get React working in Vite with HMR and
 
 ## Team chat setup
 
-The local `.env.local` file must define `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` for the frontend and authenticated API, plus the server-only `GEMINI_API_KEY`. It is ignored by Git; do not rename `GEMINI_API_KEY` to a `VITE_` variable. Restart the Vite dev server after changing `.env.local`.
+The chat opens directly for guests. Guest conversations are kept only in the current browser session and are not saved; signed-in users continue to have Supabase-backed conversation history. Render accepts at most 10 guest chat requests per IP per hour and limits guest request history. This in-memory rate limit applies per Render server process.
+
+The local `.env.local` file should define `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` for signed-in chat/history and the Render API, plus the server-only `GEMINI_API_KEY`. It is ignored by Git; do not rename `GEMINI_API_KEY` to a `VITE_` variable. Restart the Vite dev server after changing `.env.local`.
 
 1. In Supabase SQL Editor, run [`supabase/user-profiles.sql`](./supabase/user-profiles.sql) for authenticated profiles and the email-confirmation-safe profile trigger.
 2. Enable email/password authentication in Supabase and add your app URL (for local development, `http://localhost:5173`) to the Supabase redirect allow list.
 3. Run `npm run dev` and `npm run server` in separate terminals.
-4. For Cloudflare Pages deployment, keep `functions/api/agent.js` in the repository and configure `GEMINI_API_KEY` as a secret, plus `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` as environment variables in the Cloudflare dashboard. The chat API validates the Supabase access token before calling Gemini.
+4. Render runs `server.js` as the production API and handles `/api/agent` and all Gemini requests. Keep `GEMINI_API_KEY` in Render; do not add it to the frontend or Cloudflare. Set the production Vite build variable `VITE_API_URL` to the existing Render API origin (`https://singulariity.onrender.com`). Production builds fail if that origin is missing or invalid. Cloudflare serves the React assets only; in local development Vite proxies `/api` to `http://localhost:3001`.
 
 ## Gemini File Search RAG
 

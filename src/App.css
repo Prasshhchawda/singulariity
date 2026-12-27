@@ -1221,6 +1221,24 @@ button {
   color: #777870;
 }
 
+.chat-account-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.chat-account-actions button {
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: #62635d;
+  font: inherit;
+  cursor: pointer;
+}
+
+.chat-account-actions button:hover {
+  color: #242520;
+}
+
 .chat-sidebar-backdrop {
   display: none;
 }

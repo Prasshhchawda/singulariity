@@ -10,6 +10,10 @@ const app = express();
 const port = Number(process.env.PORT || 3001);
 const frontendUrl = process.env.FRONTEND_URL;
 const geminiModel = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+const guestRateLimit = 10;
+const guestRateWindowMs = 60 * 60 * 1000;
+const guestRequestsByIp = new Map();
+let lastGuestRateCleanup = 0;
 const systemInstruction = `You are Singularity, a smart, thoughtful AI assistant. You can help with anything: questions, writing, coding, business, learning, everyday problems.
 
 How you communicate:
@@ -23,6 +27,36 @@ How you communicate:
 - Be warm and respectful, never preachy. Don't lecture or add unnecessary warnings.
 - If a request is harmful, decline briefly and calmly, and offer a safer alternative if there is one.
 - If the person writes in another language, reply in that language.`;
+
+app.set("trust proxy", 1);
+
+function consumeGuestRequest(ip, now = Date.now()) {
+  if (now - lastGuestRateCleanup >= guestRateWindowMs) {
+    for (const [address, requestWindow] of guestRequestsByIp) {
+      if (requestWindow.resetAt <= now) guestRequestsByIp.delete(address);
+    }
+    lastGuestRateCleanup = now;
+  }
+
+  const requestWindow = guestRequestsByIp.get(ip);
+  if (!requestWindow || requestWindow.resetAt <= now) {
+    guestRequestsByIp.set(ip, {
+      count: 1,
+      resetAt: now + guestRateWindowMs,
+    });
+    return { allowed: true, retryAfterSeconds: 0 };
+  }
+
+  if (requestWindow.count >= guestRateLimit) {
+    return {
+      allowed: false,
+      retryAfterSeconds: Math.ceil((requestWindow.resetAt - now) / 1000),
+    };
+  }
+
+  requestWindow.count += 1;
+  return { allowed: true, retryAfterSeconds: 0 };
+}
 
 app.use((request, response, next) => {
   const origin = request.get("origin");
@@ -58,29 +92,35 @@ app.get("/health", health);
 app.post("/api/agent", async (request, response) => {
   try {
     const accessToken = request.get("authorization")?.replace(/^Bearer\s+/i, "");
-    if (!accessToken) {
-      response.status(401).json({ error: "Sign in to use the AI team." });
-      return;
-    }
+    if (accessToken) {
+      const supabaseUrl = process.env.VITE_SUPABASE_URL;
+      const supabaseKey = process.env.VITE_SUPABASE_ANON_KEY;
+      if (!supabaseUrl || !supabaseKey) {
+        response.status(503).json({ error: "Authentication is not configured." });
+        return;
+      }
 
-    const supabaseUrl = process.env.VITE_SUPABASE_URL;
-    const supabaseKey = process.env.VITE_SUPABASE_ANON_KEY;
-    if (!supabaseUrl || !supabaseKey) {
-      response.status(503).json({ error: "Authentication is not configured." });
-      return;
-    }
-
-    const authResponse = await fetch(`${supabaseUrl}/auth/v1/user`, {
-      headers: {
-        apikey: supabaseKey,
-        Authorization: `Bearer ${accessToken}`,
-      },
-    });
-    if (!authResponse.ok) {
-      response
-        .status(401)
-        .json({ error: "Your sign-in has expired. Please reconnect." });
-      return;
+      const authResponse = await fetch(`${supabaseUrl}/auth/v1/user`, {
+        headers: {
+          apikey: supabaseKey,
+          Authorization: `Bearer ${accessToken}`,
+        },
+      });
+      if (!authResponse.ok) {
+        response
+          .status(401)
+          .json({ error: "Your sign-in has expired. Please reconnect." });
+        return;
+      }
+    } else {
+      const { allowed, retryAfterSeconds } = consumeGuestRequest(request.ip);
+      if (!allowed) {
+        response.setHeader("Retry-After", String(retryAfterSeconds));
+        response.status(429).json({
+          error: "Guest chat limit reached. Please try again after the hourly limit resets.",
+        });
+        return;
+      }
     }
 
     if (
@@ -88,6 +128,11 @@ app.post("/api/agent", async (request, response) => {
       typeof request.body === "object" &&
       "titlePrompt" in request.body
     ) {
+      if (!accessToken) {
+        response.status(401).json({ error: "Sign in to save conversation titles." });
+        return;
+      }
+
       const titlePrompt = request.body.titlePrompt;
       if (
         typeof titlePrompt !== "string" ||
@@ -130,6 +175,13 @@ app.post("/api/agent", async (request, response) => {
     }
 
     const history = request.body?.history;
+    const guestHistorySize = Array.isArray(history)
+      ? history.reduce(
+          (total, message) =>
+            total + (typeof message?.text === "string" ? message.text.length : 0),
+          0,
+        )
+      : 0;
     if (
       !Array.isArray(history) ||
       history.length === 0 ||
@@ -138,12 +190,23 @@ app.post("/api/agent", async (request, response) => {
           !message ||
           typeof message !== "object" ||
           !["user", "assistant"].includes(message.role) ||
-          typeof message.text !== "string",
+          typeof message.text !== "string" ||
+          (!accessToken && message.text.length > 4000),
       )
     ) {
       response
         .status(400)
         .json({ error: "A valid conversation history is required." });
+      return;
+    }
+
+    if (
+      !accessToken &&
+      (history.length > 20 || guestHistorySize > 40000)
+    ) {
+      response.status(400).json({
+        error: "Guest chat history is too long. Start a new conversation to continue.",
+      });
       return;
     }
 

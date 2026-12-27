@@ -19,7 +19,6 @@ import {
   createLocalConversationTitle,
   normalizeGeneratedTitle,
 } from "./services/chatTitle";
-import { saveUserProfile } from "./services/profileService";
 
 const agents = [
   {
@@ -65,6 +64,9 @@ const agents = [
 ];
 
 const ACTIVE_AGENT = "Project manager";
+const AGENT_API_PATH = import.meta.env.DEV
+  ? "/api/agent"
+  : `${import.meta.env.VITE_API_URL.replace(/\/+$/, "")}/api/agent`;
 const conversationDateGroups = [
   "Today",
   "Yesterday",
@@ -102,6 +104,20 @@ function groupConversationsByDate(conversations) {
   return groups;
 }
 
+function getGuestRequestHistory(history) {
+  let startIndex = history.length;
+  let characterCount = 0;
+
+  while (startIndex > 0 && history.length - startIndex < 20) {
+    const nextLength = history[startIndex - 1].text.length;
+    if (characterCount + nextLength > 40000) break;
+    characterCount += nextLength;
+    startIndex -= 1;
+  }
+
+  return history.slice(startIndex);
+}
+
 function ArrowIcon() {
   return (
     <svg viewBox="0 0 20 20" aria-hidden="true">
@@ -116,19 +132,12 @@ function TeamChatPage({
   onLogin,
   selectedAgent,
 }) {
-  const [step, setStep] = useState("name");
-  const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
   const [message, setMessage] = useState("");
-  const [detailsReady, setDetailsReady] = useState(false);
   const [connected, setConnected] = useState(false);
   const [authReady, setAuthReady] = useState(!supabase);
-  const [isAuthenticating, setIsAuthenticating] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [isLoadingChats, setIsLoadingChats] = useState(false);
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
   const [messages, setMessages] = useState([]);
   const [conversations, setConversations] = useState([]);
   const [activeConversationId, setActiveConversationId] = useState(null);
@@ -152,7 +161,7 @@ function TeamChatPage({
     currentUser?.user_metadata?.full_name ||
     currentUser?.email?.split("@")[0] ||
     "Guest";
-  const accountEmail = currentUser?.email || "Sign in to save conversations";
+  const accountEmail = currentUser?.email || "Signed-in account";
 
   useEffect(() => {
     if (!supabase) return undefined;
@@ -279,7 +288,7 @@ function TeamChatPage({
 
   async function requestConversationTitle(firstMessage, accessToken) {
     const response = await fetch(
-      `${import.meta.env.VITE_API_URL}/api/agent`,
+      AGENT_API_PATH,
       {
         method: "POST",
         headers: {
@@ -401,16 +410,19 @@ function TeamChatPage({
     setError("");
 
     try {
-      const { data, error: sessionError } = await supabase.auth.getSession();
-      if (sessionError) throw sessionError;
-      if (!data.session) throw new Error("Please log in to continue.");
+      let session = null;
+      if (supabase) {
+        const { data, error: sessionError } = await supabase.auth.getSession();
+        if (sessionError) throw sessionError;
+        session = data.session;
+      }
 
-      const userId = data.session.user.id;
-      let conversationId = activeConversationId;
+      const userId = session?.user.id || null;
+      let conversationId = session ? activeConversationId : null;
       let generatedTitlePromise = null;
       let fallbackTitle = "";
 
-      if (!conversationId) {
+      if (session && !conversationId) {
         fallbackTitle = createLocalConversationTitle(prompt);
         conversationId = await createConversation(userId, fallbackTitle);
         const now = new Date().toISOString();
@@ -426,7 +438,7 @@ function TeamChatPage({
         ]);
         generatedTitlePromise = requestConversationTitle(
           prompt,
-          data.session.access_token,
+          session.access_token,
         ).catch((titleError) => {
           console.warn(
             "Conversation title generation failed; keeping the local title.",
@@ -436,17 +448,22 @@ function TeamChatPage({
         });
       }
 
-      await saveMessage(conversationId, userId, "user", prompt);
+      if (session && conversationId) {
+        await saveMessage(conversationId, userId, "user", prompt);
+      }
+
+      const headers = { "Content-Type": "application/json" };
+      if (session) {
+        headers.Authorization = `Bearer ${session.access_token}`;
+      }
+      const requestHistory = session ? history : getGuestRequestHistory(history);
 
       const response = await fetch(
-        `${import.meta.env.VITE_API_URL}/api/agent`,
+        AGENT_API_PATH,
         {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${data.session.access_token}`,
-          },
-          body: JSON.stringify({ history }),
+          headers,
+          body: JSON.stringify({ history: requestHistory }),
         },
       );
 
@@ -528,31 +545,33 @@ function TeamChatPage({
         throw new Error("The AI returned an empty reply.");
       }
 
-      await saveMessage(conversationId, userId, "assistant", reply);
-      const updatedAt = new Date().toISOString();
-      setConversations((current) =>
-        current
-          .map((conversation) =>
-            conversation.id === conversationId
-              ? { ...conversation, updated_at: updatedAt }
-              : conversation,
-          )
-          .sort((left, right) =>
-            right.updated_at.localeCompare(left.updated_at),
-          ),
-      );
-
-      if (generatedTitlePromise) {
-        const generatedTitle = await generatedTitlePromise;
-        if (generatedTitle && generatedTitle !== fallbackTitle) {
-          await renameConversation(conversationId, userId, generatedTitle);
-          setConversations((current) =>
-            current.map((conversation) =>
+      if (session && conversationId) {
+        await saveMessage(conversationId, userId, "assistant", reply);
+        const updatedAt = new Date().toISOString();
+        setConversations((current) =>
+          current
+            .map((conversation) =>
               conversation.id === conversationId
-                ? { ...conversation, title: generatedTitle }
+                ? { ...conversation, updated_at: updatedAt }
                 : conversation,
+            )
+            .sort((left, right) =>
+              right.updated_at.localeCompare(left.updated_at),
             ),
-          );
+        );
+
+        if (generatedTitlePromise) {
+          const generatedTitle = await generatedTitlePromise;
+          if (generatedTitle && generatedTitle !== fallbackTitle) {
+            await renameConversation(conversationId, userId, generatedTitle);
+            setConversations((current) =>
+              current.map((conversation) =>
+                conversation.id === conversationId
+                  ? { ...conversation, title: generatedTitle }
+                  : conversation,
+              ),
+            );
+          }
         }
       }
     } catch (requestError) {
@@ -566,89 +585,6 @@ function TeamChatPage({
     } finally {
       sendInProgress.current = false;
       setIsSending(false);
-    }
-  }
-
-  function submitDetails(event) {
-    event.preventDefault();
-    setError("");
-
-    if (step === "name") {
-      const cleanName = name.trim();
-      if (!cleanName) {
-        setError("Enter your name to continue.");
-        return;
-      }
-      setName(cleanName);
-      setStep("email");
-      return;
-    }
-
-    if (!email.trim()) {
-      setError("Enter your email address to continue.");
-      return;
-    }
-
-    setDetailsReady(true);
-  }
-
-  async function authenticateWithEmail(mode) {
-    if (!supabase) {
-      setError(
-        "Supabase is not configured. Verify VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in .env.local, then restart the Vite dev server.",
-      );
-      return;
-    }
-    if (!password) {
-      setError("Enter your password to continue.");
-      return;
-    }
-    if (mode === "signup" && password.length < 8) {
-      setError("Use a password with at least 8 characters.");
-      return;
-    }
-
-    setError("");
-    setNotice("");
-    setIsAuthenticating(true);
-    try {
-      if (mode === "signup") {
-        const { data, error: signupError } = await supabase.auth.signUp({
-          email: email.trim().toLowerCase(),
-          password,
-          options: {
-            data: { name: name.trim() },
-            emailRedirectTo: `${window.location.origin}${window.location.pathname}#team`,
-          },
-        });
-        if (signupError) throw signupError;
-        if (data.session) {
-          await saveUserProfile(data.user, name.trim());
-          setConnected(true);
-          setCurrentUserId(data.user.id);
-          setCurrentUser(data.user);
-        } else {
-          setNotice("Check your email to confirm your account. The database trigger creates your profile securely.");
-        }
-      } else {
-        const { data, error: loginError } = await supabase.auth.signInWithPassword({
-          email: email.trim().toLowerCase(),
-          password,
-        });
-        if (loginError) throw loginError;
-        const profileName =
-          data.user.user_metadata?.name ||
-          data.user.user_metadata?.full_name ||
-          name.trim();
-        await saveUserProfile(data.user, profileName);
-        setConnected(true);
-        setCurrentUserId(data.user.id);
-        setCurrentUser(data.user);
-      }
-    } catch (authError) {
-      setError(authError.message);
-    } finally {
-      setIsAuthenticating(false);
     }
   }
 
@@ -667,7 +603,7 @@ function TeamChatPage({
             className="new-chat-button"
             type="button"
             onClick={startNewChat}
-            disabled={!connected || isSending || isLoadingChats}
+            disabled={isSending || isLoadingChats}
           >
             <svg viewBox="0 0 20 20" aria-hidden="true">
               <path d="M10 4v12M4 10h12" />
@@ -692,7 +628,9 @@ function TeamChatPage({
 
         <nav className="chat-sidebar-conversations" aria-label="Recent conversations">
           {!connected ? (
-            <p className="chat-sidebar-message">Sign in to save conversations.</p>
+            <p className="chat-sidebar-message">
+              Guest chats are temporary and are not saved.
+            </p>
           ) : isLoadingChats ? (
             <p className="chat-sidebar-message" role="status">
               Loading conversations...
@@ -837,7 +775,13 @@ function TeamChatPage({
           </span>
           <span className="chat-account-details">
             <strong>{accountName}</strong>
-            <span>{accountEmail}</span>
+            <span>{connected ? accountEmail : "Guest chat"}</span>
+            {!connected && (
+              <span className="chat-account-actions">
+                <button type="button" onClick={onLogin}>Log in</button>
+                <button type="button" onClick={onSignUp}>Create account</button>
+              </span>
+            )}
           </span>
         </div>
       </aside>
@@ -871,7 +815,7 @@ function TeamChatPage({
 
         {!authReady ? (
           <div className="team-onboarding" role="status">Connecting...</div>
-        ) : connected ? (
+        ) : (
           <section className="team-chat-workspace">
             {selectedAgent && (
               <p className="team-chat-context">You selected {selectedAgent.name}.</p>
@@ -901,6 +845,7 @@ function TeamChatPage({
                 onChange={(event) => setMessage(event.target.value)}
                 placeholder="Message your AI team..."
                 aria-label="Message your AI team"
+                maxLength={connected ? undefined : 4000}
                 rows="1"
                 disabled={isLoadingChats}
                 onKeyDown={(event) => {
@@ -919,77 +864,6 @@ function TeamChatPage({
                 ↑
               </button>
             </form>
-          </section>
-        ) : (
-          <section className={`team-onboarding ${detailsReady ? "docked" : ""}`}>
-            {selectedAgent && (
-              <p className="team-chat-context">You selected {selectedAgent.name}.</p>
-            )}
-            <form className="team-chat-compose compact" onSubmit={submitDetails}>
-              <input
-                autoFocus
-                required
-                type={step === "email" ? "email" : "text"}
-                value={step === "email" ? email : name}
-                onChange={(event) =>
-                  step === "email"
-                    ? setEmail(event.target.value)
-                    : setName(event.target.value)
-                }
-                placeholder={step === "email" ? "Where do I mail you?" : "What do I call you?"}
-                aria-label={step === "email" ? "Your email address" : "Your name"}
-                disabled={detailsReady}
-              />
-              {!detailsReady && (
-                <button
-                  type="submit"
-                  className="chat-send"
-                  aria-label="Continue"
-                >
-                  ↑
-                </button>
-              )}
-            </form>
-
-            {detailsReady && (
-              <section className="team-password-gate">
-                <input
-                  className="auth-input"
-                  autoComplete="current-password"
-                  type="password"
-                  value={password}
-                  onChange={(event) => setPassword(event.target.value)}
-                  placeholder="Password"
-                  aria-label="Password"
-                />
-                <div className="team-password-actions">
-                  <button
-                    className="auth-submit"
-                    type="button"
-                    disabled={isAuthenticating}
-                    onClick={() => authenticateWithEmail("signup")}
-                  >
-                    {isAuthenticating ? "Please wait..." : "Create account"}
-                  </button>
-                  <button
-                    className="auth-submit"
-                    type="button"
-                    disabled={isAuthenticating}
-                    onClick={() => authenticateWithEmail("login")}
-                  >
-                    Log in
-                  </button>
-                </div>
-              </section>
-            )}
-            {!detailsReady && (
-              <div className="auth-links">
-                <button type="button" onClick={onSignUp}>Sign up with password</button>
-                <button type="button" onClick={onLogin}>Log in</button>
-              </div>
-            )}
-            {error && <p className="team-chat-error">{error}</p>}
-            {notice && <p className="auth-notice" role="status">{notice}</p>}
           </section>
         )}
       </section>
