@@ -34,6 +34,8 @@ export default defineConfig(({ mode }) => {
     server: {
       proxy: {
         "/api": "http://localhost:3001",
+        "/chat": "http://localhost:3001",
+        "/skills": "http://localhost:3001",
       },
     },
   };

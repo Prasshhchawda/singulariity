@@ -1,12 +1,21 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
 import ReactMarkdown from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import "./App.css";
 import MoonLaptop from "./MoonLaptop";
 import PartnerPage from "./PartnerPage";
+import AdminDashboard from "./pages/AdminDashboard";
 import LoginPage from "./pages/Login";
 import SignupPage from "./pages/Signup";
 import { supabase } from "./lib/supabase";
+import SkillMenu from "./SkillMenu";
+import UsageBar from "./UsageBar";
+import { verifyAdminAccess } from "./services/adminService";
+import {
+  AGENT_API_PATH,
+  CHAT_API_PATH,
+} from "./services/api";
 import {
   createConversation,
   deleteConversation,
@@ -64,9 +73,6 @@ const agents = [
 ];
 
 const ACTIVE_AGENT = "Project manager";
-const AGENT_API_PATH = import.meta.env.DEV
-  ? "/api/agent"
-  : `${import.meta.env.VITE_API_URL.replace(/\/+$/, "")}/api/agent`;
 const conversationDateGroups = [
   "Today",
   "Yesterday",
@@ -133,7 +139,10 @@ function TeamChatPage({
   selectedAgent,
 }) {
   const [message, setMessage] = useState("");
+  const [skill, setSkill] = useState("");
   const [connected, setConnected] = useState(false);
+  const [accessToken, setAccessToken] = useState(null);
+  const [usage, setUsageState] = useState(null);
   const [authReady, setAuthReady] = useState(!supabase);
   const [isSending, setIsSending] = useState(false);
   const [isLoadingChats, setIsLoadingChats] = useState(false);
@@ -150,6 +159,45 @@ function TeamChatPage({
   const [managingConversationId, setManagingConversationId] = useState(null);
   const chatLoadId = useRef(0);
   const sendInProgress = useRef(false);
+  const usageUserId = useRef(null);
+  const chatMessagesRef = useRef(null);
+  const messageInputRef = useRef(null);
+  const shouldAutoScrollRef = useRef(true);
+  const updateUsage = useCallback((nextUsage) => {
+    if (!nextUsage) {
+      setUsageState(null);
+      return;
+    }
+    setUsageState((current) =>
+      current && current.used > nextUsage.used ? current : nextUsage,
+    );
+  }, []);
+
+  const scrollMessagesToBottom = useCallback((behavior = "smooth") => {
+    const messagesElement = chatMessagesRef.current;
+    if (messagesElement) {
+      messagesElement.scrollTo({
+        top: messagesElement.scrollHeight,
+        behavior,
+      });
+    }
+  }, []);
+
+  useEffect(() => {
+    if (shouldAutoScrollRef.current) scrollMessagesToBottom();
+  }, [messages, scrollMessagesToBottom]);
+
+  function handleMessagesScroll() {
+    const messagesElement = chatMessagesRef.current;
+    if (!messagesElement) return;
+
+    shouldAutoScrollRef.current =
+      messagesElement.scrollHeight -
+        messagesElement.scrollTop -
+        messagesElement.clientHeight <
+      120;
+  }
+
   const filteredConversations = conversations.filter((conversation) =>
     (conversation.title || "")
       .toLocaleLowerCase()
@@ -171,9 +219,14 @@ function TeamChatPage({
       (_event, session) => {
         if (active) {
           setConnected(Boolean(session));
+          setAccessToken(session?.access_token || null);
           setCurrentUserId(session?.user?.id || null);
           setCurrentUser(session?.user || null);
           setAuthReady(true);
+          if (usageUserId.current !== (session?.user?.id || null)) {
+            usageUserId.current = session?.user?.id || null;
+            setUsageState(null);
+          }
 
           if (!session) {
             chatLoadId.current += 1;
@@ -191,8 +244,10 @@ function TeamChatPage({
       if (!active) return;
       if (sessionError) setError(sessionError.message);
       setConnected(Boolean(data.session));
+      setAccessToken(data.session?.access_token || null);
       setCurrentUserId(data.session?.user?.id || null);
       setCurrentUser(data.session?.user || null);
+      usageUserId.current = data.session?.user?.id || null;
       setAuthReady(true);
     });
 
@@ -210,6 +265,7 @@ function TeamChatPage({
 
     async function fetchChats() {
       setIsLoadingChats(true);
+      shouldAutoScrollRef.current = true;
       setMessages([]);
       setConversations([]);
       setActiveConversationId(null);
@@ -251,6 +307,7 @@ function TeamChatPage({
     if (sendInProgress.current || isLoadingChats) return;
 
     chatLoadId.current += 1;
+    shouldAutoScrollRef.current = true;
     setActiveConversationId(null);
     setMessages([]);
     setMessage("");
@@ -270,6 +327,7 @@ function TeamChatPage({
     }
 
     const requestId = ++chatLoadId.current;
+    shouldAutoScrollRef.current = true;
     setActiveConversationId(chat.id);
     setMessages([]);
     setError("");
@@ -307,9 +365,11 @@ function TeamChatPage({
     }
 
     if (!response.ok) {
+      updateUsage(result.usage);
       throw new Error(result.error || "Could not generate a conversation title.");
     }
 
+    updateUsage(result.usage);
     const title = normalizeGeneratedTitle(result.title);
     if (!title) throw new Error("The title service returned an unsuitable title.");
     return title;
@@ -395,8 +455,13 @@ function TeamChatPage({
     event.preventDefault();
     const prompt = message.trim();
     if (!prompt || sendInProgress.current || isLoadingChats) return;
+    if (!connected) {
+      setError("Sign in to use the AI team.");
+      return;
+    }
 
     sendInProgress.current = true;
+    shouldAutoScrollRef.current = true;
     const history = [...messages, { role: "user", text: prompt }].map(
       ({ role, text }) => ({ role, text }),
     );
@@ -408,6 +473,7 @@ function TeamChatPage({
     setMessage("");
     setIsSending(true);
     setError("");
+    requestAnimationFrame(() => messageInputRef.current?.focus());
 
     try {
       let session = null;
@@ -459,11 +525,16 @@ function TeamChatPage({
       const requestHistory = session ? history : getGuestRequestHistory(history);
 
       const response = await fetch(
-        AGENT_API_PATH,
+        CHAT_API_PATH,
         {
           method: "POST",
           headers,
-          body: JSON.stringify({ history: requestHistory }),
+          body: JSON.stringify({
+            message: prompt,
+            previousId: activeConversationId,
+            skill,
+            history: requestHistory,
+          }),
         },
       );
 
@@ -475,6 +546,7 @@ function TeamChatPage({
         } catch {
           throw new Error("The AI service returned an invalid response.");
         }
+        updateUsage(result.usage);
         const errorMessage = [result.error, result.details]
           .filter(Boolean)
           .join(": ");
@@ -491,6 +563,11 @@ function TeamChatPage({
       let reply = "";
 
       function appendEvent(event) {
+        const eventName = event
+          .split(/\r?\n/)
+          .find((line) => line.startsWith("event:"))
+          ?.slice(6)
+          .trim();
         const eventData = event
           .split(/\r?\n/)
           .filter((line) => line.startsWith("data:"))
@@ -512,6 +589,13 @@ function TeamChatPage({
               : chunk.error.message || "The AI stream failed. Please retry.",
           );
         }
+
+        if (eventName === "usage") {
+          updateUsage(chunk?.usage);
+          return;
+        }
+
+        if (eventName === "metadata" || eventName === "result") return;
 
         const text = chunk?.candidates?.[0]?.content?.parts
           ?.map((part) => part.text)
@@ -820,34 +904,60 @@ function TeamChatPage({
             {selectedAgent && (
               <p className="team-chat-context">You selected {selectedAgent.name}.</p>
             )}
-            <div className="team-chat-messages" aria-live="polite">
+            {connected && accessToken && (
+              <UsageBar
+                usage={usage}
+                setUsage={updateUsage}
+                accessToken={accessToken}
+              />
+            )}
+            <div
+              className="team-chat-messages"
+              ref={chatMessagesRef}
+              onScroll={handleMessagesScroll}
+              aria-live="polite"
+            >
               {messages.length === 0 && !isLoadingChats && !error && (
                 <p className="chat-empty">
                   Start a new conversation with your AI team.
                 </p>
               )}
-              {messages.map((chatMessage, index) => (
-                <div
-                  className={`chat-message ${chatMessage.role}`}
-                  key={`${activeConversationId}-${chatMessage.role}-${index}`}
-                >
-                  <ReactMarkdown remarkPlugins={[remarkBreaks]}>
-                    {chatMessage.text ||
-                      (chatMessage.role === "assistant" && isSending ? "Thinking..." : "")}
-                  </ReactMarkdown>
-                </div>
-              ))}
+              <AnimatePresence initial={false}>
+                {messages.map((chatMessage, index) => (
+                  <motion.div
+                    className={`chat-message ${chatMessage.role}`}
+                    key={`${activeConversationId}-${chatMessage.role}-${index}`}
+                    initial={{ opacity: 0, y: 18, scale: 0.98 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: -10 }}
+                    transition={{
+                      duration: 0.25,
+                      ease: [0.16, 1, 0.3, 1],
+                    }}
+                  >
+                    <ReactMarkdown remarkPlugins={[remarkBreaks]}>
+                      {chatMessage.text ||
+                        (chatMessage.role === "assistant" && isSending ? "Thinking..." : "")}
+                    </ReactMarkdown>
+                  </motion.div>
+                ))}
+              </AnimatePresence>
               {error && <p className="team-chat-error">{error}</p>}
             </div>
             <form className="team-chat-compose expanded" onSubmit={sendMessage}>
               <textarea
+                ref={messageInputRef}
                 value={message}
                 onChange={(event) => setMessage(event.target.value)}
-                placeholder="Message your AI team..."
+                placeholder={
+                  connected
+                    ? "Message your AI team..."
+                    : "Log in or create an account to chat"
+                }
                 aria-label="Message your AI team"
                 maxLength={connected ? undefined : 4000}
                 rows="1"
-                disabled={isLoadingChats}
+                disabled={isLoadingChats || !connected}
                 onKeyDown={(event) => {
                   if (event.key === "Enter" && !event.shiftKey) {
                     event.preventDefault();
@@ -855,11 +965,12 @@ function TeamChatPage({
                   }
                 }}
               />
+              <SkillMenu selected={skill} onSelect={setSkill} />
               <button
                 type="submit"
                 className="chat-send"
                 aria-label="Send message"
-                disabled={isSending || isLoadingChats || !message.trim()}
+                disabled={!connected || isSending || isLoadingChats || !message.trim()}
               >
                 ↑
               </button>
@@ -908,9 +1019,14 @@ export default function App() {
   const [cartItems, setCartItems] = useState([]);
   const [cartOpen, setCartOpen] = useState(false);
   const [selectedAgent, setSelectedAgent] = useState(null);
+  const [adminSession, setAdminSession] = useState(null);
+  const [adminAuthStatus, setAdminAuthStatus] = useState("checking");
+  const [adminError, setAdminError] = useState("");
   const [page, setPage] = useState(
     window.location.pathname.replace(/\/+$/, "") === "/simulations"
       ? "simulations"
+      : window.location.hash === "#admin"
+        ? "admin"
       : window.location.hash === "#team" || window.location.hash === "#download"
       ? "team"
       : window.location.hash === "#signup"
@@ -926,6 +1042,10 @@ export default function App() {
     const syncHash = () => {
       if (window.location.pathname.replace(/\/+$/, "") === "/simulations") {
         setPage("simulations");
+      } else if (window.location.hash === "#admin") {
+        setAdminSession(null);
+        setAdminAuthStatus("checking");
+        setPage("admin");
       } else if (window.location.hash === "#team" || window.location.hash === "#download") {
         setPage("team");
       } else if (window.location.hash === "#signup") {
@@ -946,6 +1066,94 @@ export default function App() {
       window.removeEventListener("popstate", syncHash);
     };
   }, []);
+
+  useEffect(() => {
+    if (page !== "admin") return undefined;
+
+    let active = true;
+    let authEventCount = 0;
+
+    function redirectHome() {
+      if (!active) return;
+      window.history.replaceState(
+        null,
+        "",
+        `${window.location.pathname}${window.location.search}`,
+      );
+      setAdminSession(null);
+      setAdminAuthStatus("checking");
+      setAdminError("");
+      setPage("home");
+    }
+
+    function updateSession(session) {
+      authEventCount += 1;
+      if (!active) return;
+
+      if (!session?.access_token) {
+        redirectHome();
+        return;
+      }
+      setAdminAuthStatus("checking");
+      setAdminSession(session);
+    }
+
+    if (!supabase) {
+      redirectHome();
+      return undefined;
+    }
+
+    const { data: authListener } = supabase.auth.onAuthStateChange(
+      (_event, session) => updateSession(session),
+    );
+    const initialAuthEventCount = authEventCount;
+
+    supabase.auth
+      .getSession()
+      .then(({ data, error }) => {
+        if (!active || authEventCount !== initialAuthEventCount) return;
+        if (error) {
+          redirectHome();
+          return;
+        }
+        updateSession(data.session);
+      })
+      .catch(redirectHome);
+
+    return () => {
+      active = false;
+      authListener.subscription.unsubscribe();
+    };
+  }, [page]);
+
+  useEffect(() => {
+    if (page !== "admin" || !adminSession?.access_token) return undefined;
+
+    let active = true;
+    verifyAdminAccess(adminSession.access_token)
+      .then(() => {
+        if (active) {
+          setAdminAuthStatus("authorized");
+          setAdminError("");
+        }
+      })
+      .catch(() => {
+        if (!active) return;
+        window.history.replaceState(
+          null,
+          "",
+          `${window.location.pathname}${window.location.search}`,
+        );
+        setAdminSession(null);
+        setAdminAuthStatus("checking");
+        setAdminError("");
+        setPage("home");
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [adminSession, page]);
 
   function scrollToAgents(event) {
     event?.preventDefault();
@@ -1027,8 +1235,39 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
+  async function logoutAdmin() {
+    if (!supabase) {
+      goHome();
+      return;
+    }
+
+    const { error: logoutError } = await supabase.auth.signOut();
+    if (logoutError) {
+      setAdminError(logoutError.message);
+      return;
+    }
+    goHome();
+  }
+
   if (page === "simulations") {
     return <SimulationsPage onHome={goHome} />;
+  }
+
+  if (page === "admin") {
+    if (adminAuthStatus !== "authorized") {
+      return (
+        <main className="team-chat-page" role="status">
+          Verifying CEO access...
+        </main>
+      );
+    }
+
+    return (
+      <AdminDashboard
+        error={adminError}
+        onLogout={logoutAdmin}
+      />
+    );
   }
 
   if (page === "team") {

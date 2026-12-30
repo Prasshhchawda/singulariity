@@ -4,14 +4,16 @@ This template provides a minimal setup to get React working in Vite with HMR and
 
 ## Team chat setup
 
-The chat opens directly for guests. Guest conversations are kept only in the current browser session and are not saved; signed-in users continue to have Supabase-backed conversation history. Render accepts at most 10 guest chat requests per IP per hour and limits guest request history. This in-memory rate limit applies per Render server process.
+Chat requires a signed-in Supabase account. Authenticated conversations continue to use Supabase-backed history; unauthenticated requests to Gemini are rejected.
 
-The local `.env.local` file should define `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` for signed-in chat/history and the Render API, plus the server-only `GEMINI_API_KEY`. It is ignored by Git; do not rename `GEMINI_API_KEY` to a `VITE_` variable. Restart the Vite dev server after changing `.env.local`.
+The local `.env.local` file should define `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` for signed-in chat/history and the Render API, plus the server-only `GEMINI_API_KEY`, `GEMINI_MODEL`, `LIMIT`, and `SUPABASE_SERVICE_ROLE_KEY`. `LIMIT` defaults to 50000 Gemini tokens per user; roles `ceo` and `admin` are unlimited. Keep the service-role key and Gemini API key only in the Node/Render environment; never use a `VITE_` prefix or expose them to the browser. `.env.local` is ignored by Git. Restart the Vite dev server after changing it.
 
-1. In Supabase SQL Editor, run [`supabase/user-profiles.sql`](./supabase/user-profiles.sql) for authenticated profiles and the email-confirmation-safe profile trigger.
+1. In the Supabase SQL Editor, run [`supabase/user-profiles.sql`](./supabase/user-profiles.sql) for authenticated profiles and the email-confirmation-safe profile trigger, and [`supabase/ai-usage.sql`](./supabase/ai-usage.sql) to create the server-managed token usage table and atomic counter. The API also reads the existing `profiles.role` value from Supabase to apply client limits and unlimited CEO/admin access.
 2. Enable email/password authentication in Supabase and add your app URL (for local development, `http://localhost:5173`) to the Supabase redirect allow list.
 3. Run `npm run dev` and `npm run server` in separate terminals.
-4. Render runs `server.js` as the production API and handles `/api/agent` and all Gemini requests. Keep `GEMINI_API_KEY` in Render; do not add it to the frontend or Cloudflare. Set the production Vite build variable `VITE_API_URL` to the existing Render API origin (`https://singulariity.onrender.com`). Production builds fail if that origin is missing or invalid. Cloudflare serves the React assets only; in local development Vite proxies `/api` to `http://localhost:3001`.
+4. Render runs `server.js` as the production API and handles `/api/agent`, `/api/usage`, `/api/admin/*`, `/skills`, `/chat`, and Gemini requests. Configure `GEMINI_API_KEY`, `GEMINI_MODEL`, `LIMIT`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY` in Render. The service-role key is used only after the backend verifies the caller's Supabase token and role; never add it to frontend build variables or Cloudflare. Set the production Vite build variable `VITE_API_URL` to the existing Render API origin (`https://singulariity.onrender.com`). Production builds fail if that origin is missing or invalid. Cloudflare serves the React assets and forwards its legacy `/api/agent` endpoint to Render; in local development Vite proxies `/api`, `/skills`, and `/chat` to `http://localhost:3001`.
+
+Backend skills are loaded from `skills/<skill-id>/SKILL.md`. Each file starts with YAML `name` and `description` fields; the remaining text is added to the system instruction when selected.
 
 ## Gemini File Search RAG
 
