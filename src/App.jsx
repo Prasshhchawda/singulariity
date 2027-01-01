@@ -62,17 +62,22 @@ const agents = [
   },
   {
     number: "07",
-    name: "Business insights",
-    detail: "Turn operational activity into clearer next steps.",
-  },
-  {
-    number: "08",
     name: "Category manager",
     detail: "Manage categories, assortment, and product positioning.",
   },
+  {
+    number: "08",
+    name: "X specialist",
+    detail: "Build your brand's presence and engagement on X.",
+  },
+  {
+    number: "09",
+    name: "Business insights",
+    detail: "Turn operational activity into clearer next steps.",
+  },
 ];
 
-const ACTIVE_AGENT = "Project manager";
+const ACTIVE_AGENTS = new Set(["Project manager", "X specialist"]);
 const conversationDateGroups = [
   "Today",
   "Yesterday",
@@ -1194,7 +1199,7 @@ export default function App() {
   }
 
   function addToCart(agent) {
-    if (agent.name !== ACTIVE_AGENT) return;
+    if (!ACTIVE_AGENTS.has(agent.name)) return;
     setCartItems((current) =>
       current.some((item) => item.number === agent.number)
         ? current
@@ -1340,9 +1345,7 @@ export default function App() {
             </p>
 
             <h1>
-              Run your business.
-              <br />
-              <em>Not the busywork.</em>
+              Hire smarter.
             </h1>
 
             <p className="hero-description">
@@ -1372,9 +1375,7 @@ export default function App() {
                 <span>02</span> / YOUR AI TEAM
               </div>
               <h2>
-                Eight agents.
-                <br />
-                <em>One smoother business.</em>
+                I take on any job in your business.
               </h2>
             </div>
             <p>
@@ -1384,7 +1385,7 @@ export default function App() {
 
           <div className="agent-grid">
             {agents.map((agent) => {
-              const available = agent.name === ACTIVE_AGENT;
+              const available = ACTIVE_AGENTS.has(agent.name);
               const added = cartItems.some(
                 (item) => item.number === agent.number,
               );
