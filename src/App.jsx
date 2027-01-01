@@ -1336,7 +1336,6 @@ export default function App() {
         <div className="hero-content shell">
           <div className="hero-copy">
             <p className="hero-kicker">
-              <span className="status-dot" />
               YOUR AI-POWERED OPERATIONS TEAM
             </p>
 
@@ -1477,7 +1476,7 @@ export default function App() {
               <i>S</i> Singularity / Workspace
             </span>
             <span className="live-label">
-              <b /> LIVE OVERVIEW
+              LIVE OVERVIEW
             </span>
           </div>
 
